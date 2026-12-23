@@ -1,0 +1,8 @@
+{
+  "name": "donelab studio 1.0",
+  "description": "Synth \u0026 sampler ",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
