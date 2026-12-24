@@ -15129,17 +15129,17 @@ W.AbuV216.addDests(list);
 W.__V481={ENG:ENG,SPEC:SPEC,BR:BR,err:'',note:note,noteEnd:noteEnd,kill:killAll,frozen:frozen,govTick:govTick,nodes:function(){return ORDER.map(function(k){var E=ENG[k];return k+':'+(mono(k)?(E.nodes?E.nodes.all.length:0):E.voices.size)}).join(' ')}};
 })()}catch(e){try{console.warn('[v481]',e)}catch(_){}}
 </script>
-<script id="v485-dsp-suite">
+<script id="v486-dsp-suite">
 /* ═══════════════════════════════════════════════════════════════════════════
-   abu-sanj-v483-pro · DSP Extension Suite (v485)
+   donelab studio 1.0 · Complete DSP Extension Suite (v486)
    Clean-room Web Audio API re-implementation of design concepts from:
-     - STRANGER SYNTH (Performance FX, Sidechain)
-     - SIX MACHINES   (6 Macro Drum Engines, Parameter-Lock Sequencer)
-     - PROBLEM 6      (ZDF 4-Pole Ladder Filter Worklet, Voice Character Matrix)
-     - Grok Modes/Maqam reference (bilingual formatter + non-destructive Sikah variant)
+     - STRANGER SYNTH (8 Performance FX + Sidechain GainNode envelope)
+     - SIX MACHINES   (6 Macro Drum Engines w/ per-ch mixer + 16/32 P-Lock Seq)
+     - PROBLEM 6      (4-Pole 24dB/oct ZDF Ladder Worklet + Voice Character 8x8)
+     - Grok Modes/Maqam reference (bilingual formatter + non-destructive Sikah 550¢)
 
    STRICT GUARANTEES:
-     - Does NOT alter P schema, abusanj_v8, abusanj_v100nn, localStorage keys,
+     - Zero modifications to P schema, abusanj_v8, abusanj_v100nn, localStorage keys,
        snap(), load(), persist(), SK, US, PRE, or original init().
      - Zero code copied from MPL-2.0 / GPL-3.0 firmwares.
      - Every module implements: { init(params), update(params), noteOn(note, vel), noteOff(note), dispose() }.
@@ -15147,10 +15147,9 @@ W.__V481={ENG:ENG,SPEC:SPEC,BR:BR,err:'',note:note,noteEnd:noteEnd,kill:killAll,
 (function (W, D) {
   'use strict';
 
-  if (W.__V485_LOADED) return;
-  W.__V485_LOADED = true;
+  if (W.__V486_LOADED) return;
+  W.__V486_LOADED = true;
 
-  var TAU = Math.PI * 2;
   var clamp = function (v, lo, hi) { return v < lo ? lo : v > hi ? hi : v; };
   var lerp = function (a, b, t) { return a + (b - a) * t; };
   var getCtx = function () { try { return (typeof ctx !== 'undefined' && ctx && typeof ctx.createGain === 'function') ? ctx : null; } catch (e) { return null; } };
@@ -15173,7 +15172,6 @@ W.__V481={ENG:ENG,SPEC:SPEC,BR:BR,err:'',note:note,noteEnd:noteEnd,kill:killAll,
     var len = Math.max(1, Math.floor(c.sampleRate * (sec || 2)));
     var buf = c.createBuffer(1, len, c.sampleRate);
     var d = buf.getChannelData(0);
-    // Deterministic LCG PRNG avoids weirdness in headless envs and stays pure noise
     var s = 0x13579bdf;
     for (var i = 0; i < len; i++) {
       s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
@@ -15201,11 +15199,9 @@ W.__V481={ENG:ENG,SPEC:SPEC,BR:BR,err:'',note:note,noteEnd:noteEnd,kill:killAll,
       var d = buf.getChannelData(ch);
       for (var i = 0; i < len; i++) {
         var u = i / len;
-        // Dense burst with abrupt gated tail (last 12% fades smoothly to avoid click)
         var env = u < 0.88 ? Math.pow(1 - u * 0.35, 0.6) : (1 - (u - 0.88) / 0.12);
         s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
-        var n = (s / 2147483648) - 1;
-        d[i] = n * env * (ch === 0 ? 0.9 : 0.88);
+        d[i] = ((s / 2147483648) - 1) * env * (ch === 0 ? 0.9 : 0.88);
       }
     }
     return buf;
@@ -15213,19 +15209,12 @@ W.__V481={ENG:ENG,SPEC:SPEC,BR:BR,err:'',note:note,noteEnd:noteEnd,kill:killAll,
 
   /* ═══════════════════════════════════════════════════════════════════════
      MODULE 1: AbuPerfFX — 8 Triggerable Master Performance FX
-     (inspired by STRANGER SYNTH concepts; zero impact when all amounts == 0)
+     (inspired by STRANGER SYNTH concepts; strict neutral bypass at 0)
      ═══════════════════════════════════════════════════════════════════════ */
   var PERF_FX_KEYS = [
-    'tapeStop',   // Pitch/time slowdown sweep toward 0 over ~200 ms
-    'vhs',        // Pitch wobble + LP warmth + subtle tape hiss
-    'rewind',     // Short ring-capture reversed sweep burst
-    'gatedReverb',// Short IR ConvolverNode -> gate-envelope GainNode
-    'echoThrow',  // Feedback bandpass delay throw
-    'lightsOut',  // Master dark lowpass & dim envelope
-    'walkie',     // Resonant bandpass radio + light grit
-    'riser'       // Noise + sweeping bandpass over 1–2 bars
+    'tapeStop', 'vhs', 'rewind', 'gatedReverb',
+    'echoThrow', 'lightsOut', 'walkie', 'riser'
   ];
-
   var PERF_FX_LABELS = {
     tapeStop: 'TAPE STOP',
     vhs: 'VHS',
@@ -15251,191 +15240,111 @@ W.__V481={ENG:ENG,SPEC:SPEC,BR:BR,err:'',note:note,noteEnd:noteEnd,kill:killAll,
       tapeStopMs: 200,
       riserBars: 1,
       gatedDecayMs: 220,
-      echoDiv: 0.375
+      echoDiv: 0.75
     };
     var graph = null;
     var hooked = false;
     var rewindBuf = null;
     var rewindTimer = 0;
+    var onUiChange = null;
 
+    function notifyUi() {
+      if (typeof onUiChange === 'function') {
+        try { onUiChange(api.getState()); } catch (e) {}
+      }
+    }
     function isAnyActive() {
       for (var i = 0; i < PERF_FX_KEYS.length; i++) {
         if (state.amounts[PERF_FX_KEYS[i]] > 0.0005) return true;
       }
       return false;
     }
-
-    function computeEffectiveAmt(key) {
-      return clamp(state.amounts[key] || 0, 0, 1);
-    }
+    function eff(k) { return clamp(state.amounts[k] || 0, 0, 1); }
 
     function buildGraph(c) {
       if (graph && graph.ctx === c) return graph;
       var input = c.createGain();
       var output = c.createGain();
-
-      // True unity dry path when inactive
       var mainChainIn = c.createGain();
       var dryBypass = c.createGain();
       var wetMaster = c.createGain();
       dryBypass.gain.value = 1;
       wetMaster.gain.value = 0;
 
-      // 1) TAPE STOP (modulated delay pitch-drop + mute gate over ~200 ms)
-      var tapeDelay = c.createDelay(0.6);
+      // 1) TAPE STOP
+      var tapeDelay = c.createDelay(1.2);
       tapeDelay.delayTime.value = 0.001;
-      var tapeWet = c.createGain();
-      tapeWet.gain.value = 0;
-      var tapeDry = c.createGain();
-      tapeDry.gain.value = 1;
+      var tapeWet = c.createGain(); tapeWet.gain.value = 0;
+      var tapeDry = c.createGain(); tapeDry.gain.value = 1;
       var tapeOut = c.createGain();
 
-      // 2) VHS (wobble LFO -> delay, lowpass warmth, soft clip, low-level hiss)
-      var vhsDelay = c.createDelay(0.05);
-      vhsDelay.delayTime.value = 0.006;
-      var vhsLfo = c.createOscillator();
-      vhsLfo.type = 'sine';
-      vhsLfo.frequency.value = 1.6;
-      var vhsLfoDepth = c.createGain();
-      vhsLfoDepth.gain.value = 0;
-      vhsLfo.connect(vhsLfoDepth);
-      vhsLfoDepth.connect(vhsDelay.delayTime);
-      vhsLfo.start();
-      var vhsLp = c.createBiquadFilter();
-      vhsLp.type = 'lowpass';
-      vhsLp.frequency.value = 20000;
-      vhsLp.Q.value = 0.7;
-      var vhsSat = c.createWaveShaper();
-      vhsSat.curve = makeSoftClipCurve(0.25, 512);
-      var vhsWet = c.createGain();
-      vhsWet.gain.value = 0;
-      var vhsDry = c.createGain();
-      vhsDry.gain.value = 1;
-      var vhsHissSrc = c.createBufferSource();
-      vhsHissSrc.buffer = ensureNoiseBuffer(c, 2);
-      vhsHissSrc.loop = true;
-      var vhsHissBp = c.createBiquadFilter();
-      vhsHissBp.type = 'bandpass';
-      vhsHissBp.frequency.value = 4200;
-      vhsHissBp.Q.value = 0.6;
-      var vhsHissG = c.createGain();
-      vhsHissG.gain.value = 0;
-      vhsHissSrc.connect(vhsHissBp);
-      vhsHissBp.connect(vhsHissG);
-      vhsHissSrc.start();
+      // 2) VHS
+      var vhsDelay = c.createDelay(0.05); vhsDelay.delayTime.value = 0.006;
+      var vhsLfo = c.createOscillator(); vhsLfo.type = 'sine'; vhsLfo.frequency.value = 1.6;
+      var vhsLfoDepth = c.createGain(); vhsLfoDepth.gain.value = 0;
+      vhsLfo.connect(vhsLfoDepth); vhsLfoDepth.connect(vhsDelay.delayTime); vhsLfo.start();
+      var vhsLp = c.createBiquadFilter(); vhsLp.type = 'lowpass'; vhsLp.frequency.value = 20000; vhsLp.Q.value = 0.7;
+      var vhsSat = c.createWaveShaper(); vhsSat.curve = makeSoftClipCurve(0.25, 512);
+      var vhsWet = c.createGain(); vhsWet.gain.value = 0;
+      var vhsDry = c.createGain(); vhsDry.gain.value = 1;
+      var vhsHissSrc = c.createBufferSource(); vhsHissSrc.buffer = ensureNoiseBuffer(c, 2); vhsHissSrc.loop = true;
+      var vhsHissBp = c.createBiquadFilter(); vhsHissBp.type = 'bandpass'; vhsHissBp.frequency.value = 4200; vhsHissBp.Q.value = 0.6;
+      var vhsHissG = c.createGain(); vhsHissG.gain.value = 0;
+      vhsHissSrc.connect(vhsHissBp); vhsHissBp.connect(vhsHissG); vhsHissSrc.start();
       var vhsOut = c.createGain();
 
-      // 3) WALKIE (bandpass radio 300-3400 Hz + light grit)
-      var walkieHp = c.createBiquadFilter();
-      walkieHp.type = 'highpass';
-      walkieHp.frequency.value = 420;
-      walkieHp.Q.value = 0.9;
-      var walkieLp = c.createBiquadFilter();
-      walkieLp.type = 'lowpass';
-      walkieLp.frequency.value = 2800;
-      walkieLp.Q.value = 1.8;
-      var walkieDrive = c.createWaveShaper();
-      walkieDrive.curve = makeSoftClipCurve(0.65, 512);
-      var walkieWet = c.createGain();
-      walkieWet.gain.value = 0;
-      var walkieDry = c.createGain();
-      walkieDry.gain.value = 1;
+      // 3) WALKIE
+      var walkieHp = c.createBiquadFilter(); walkieHp.type = 'highpass'; walkieHp.frequency.value = 420; walkieHp.Q.value = 0.9;
+      var walkieLp = c.createBiquadFilter(); walkieLp.type = 'lowpass'; walkieLp.frequency.value = 2800; walkieLp.Q.value = 1.8;
+      var walkieDrive = c.createWaveShaper(); walkieDrive.curve = makeSoftClipCurve(0.65, 512);
+      var walkieWet = c.createGain(); walkieWet.gain.value = 0;
+      var walkieDry = c.createGain(); walkieDry.gain.value = 1;
       var walkieOut = c.createGain();
 
-      // 4) LIGHTS OUT (smooth lowpass dim + gentle level attenuation)
-      var lightsLp = c.createBiquadFilter();
-      lightsLp.type = 'lowpass';
-      lightsLp.frequency.value = 20000;
-      lightsLp.Q.value = 0.85;
-      var lightsGain = c.createGain();
-      lightsGain.gain.value = 1;
+      // 4) LIGHTS OUT
+      var lightsLp = c.createBiquadFilter(); lightsLp.type = 'lowpass'; lightsLp.frequency.value = 20000; lightsLp.Q.value = 0.85;
+      var lightsGain = c.createGain(); lightsGain.gain.value = 1;
 
-      // 5) GATED REVERB (short ConvolverNode -> gated GainNode)
+      // 5) GATED REVERB
       var gatedConv = c.createConvolver();
       gatedConv.buffer = makeGatedIR(c, state.gatedDecayMs / 1000);
-      var gatedEnv = c.createGain();
-      gatedEnv.gain.value = 0;
-      var gatedAmt = c.createGain();
-      gatedAmt.gain.value = 0;
+      var gatedEnv = c.createGain(); gatedEnv.gain.value = 0;
+      var gatedAmt = c.createGain(); gatedAmt.gain.value = 0;
 
-      // 6) ECHO THROW (feedback DelayNode + bandpass)
-      var echoDelay = c.createDelay(1.5);
-      echoDelay.delayTime.value = 0.375;
-      var echoBp = c.createBiquadFilter();
-      echoBp.type = 'bandpass';
-      echoBp.frequency.value = 1400;
-      echoBp.Q.value = 0.8;
-      var echoFb = c.createGain();
-      echoFb.gain.value = 0.58;
-      var echoSend = c.createGain();
-      echoSend.gain.value = 0;
-      var echoWet = c.createGain();
-      echoWet.gain.value = 0;
+      // 6) ECHO THROW
+      var echoDelay = c.createDelay(1.5); echoDelay.delayTime.value = 0.375;
+      var echoBp = c.createBiquadFilter(); echoBp.type = 'bandpass'; echoBp.frequency.value = 1400; echoBp.Q.value = 0.8;
+      var echoFb = c.createGain(); echoFb.gain.value = 0.58;
+      var echoSend = c.createGain(); echoSend.gain.value = 0;
+      var echoWet = c.createGain(); echoWet.gain.value = 0;
 
-      // 7) RISER (white noise + resonant bandpass sweep over 1–2 bars)
-      var riserGain = c.createGain();
-      riserGain.gain.value = 0;
+      // 7) RISER & 8) REWIND
+      var riserGain = c.createGain(); riserGain.gain.value = 0;
+      var rewindGain = c.createGain(); rewindGain.gain.value = 0;
 
-      // 8) REWIND (short reverse-played buffer burst capture)
-      var rewindGain = c.createGain();
-      rewindGain.gain.value = 0;
-
-      // Serial core chain:
-      input.connect(dryBypass);
-      dryBypass.connect(output);
-
+      // Signal graph wiring
+      input.connect(dryBypass); dryBypass.connect(output);
       input.connect(mainChainIn);
 
-      // Tape stop stage
-      mainChainIn.connect(tapeDry);
-      tapeDry.connect(tapeOut);
-      mainChainIn.connect(tapeDelay);
-      tapeDelay.connect(tapeWet);
-      tapeWet.connect(tapeOut);
+      mainChainIn.connect(tapeDry); tapeDry.connect(tapeOut);
+      mainChainIn.connect(tapeDelay); tapeDelay.connect(tapeWet); tapeWet.connect(tapeOut);
 
-      // VHS stage
-      tapeOut.connect(vhsDry);
-      vhsDry.connect(vhsOut);
-      tapeOut.connect(vhsDelay);
-      vhsDelay.connect(vhsLp);
-      vhsLp.connect(vhsSat);
-      vhsSat.connect(vhsWet);
-      vhsWet.connect(vhsOut);
+      tapeOut.connect(vhsDry); vhsDry.connect(vhsOut);
+      tapeOut.connect(vhsDelay); vhsDelay.connect(vhsLp); vhsLp.connect(vhsSat); vhsSat.connect(vhsWet); vhsWet.connect(vhsOut);
       vhsHissG.connect(vhsOut);
 
-      // Walkie stage
-      vhsOut.connect(walkieDry);
-      walkieDry.connect(walkieOut);
-      vhsOut.connect(walkieHp);
-      walkieHp.connect(walkieLp);
-      walkieLp.connect(walkieDrive);
-      walkieDrive.connect(walkieWet);
-      walkieWet.connect(walkieOut);
+      vhsOut.connect(walkieDry); walkieDry.connect(walkieOut);
+      vhsOut.connect(walkieHp); walkieHp.connect(walkieLp); walkieLp.connect(walkieDrive); walkieDrive.connect(walkieWet); walkieWet.connect(walkieOut);
 
-      // Lights out stage
-      walkieOut.connect(lightsLp);
-      lightsLp.connect(lightsGain);
-      lightsGain.connect(wetMaster);
+      walkieOut.connect(lightsLp); lightsLp.connect(lightsGain); lightsGain.connect(wetMaster);
 
-      // Parallel sends off lightsGain
-      lightsGain.connect(gatedConv);
-      gatedConv.connect(gatedEnv);
-      gatedEnv.connect(gatedAmt);
-      gatedAmt.connect(wetMaster);
-
-      lightsGain.connect(echoSend);
-      echoSend.connect(echoDelay);
-      echoDelay.connect(echoBp);
-      echoBp.connect(echoFb);
-      echoFb.connect(echoDelay);
-      echoBp.connect(echoWet);
-      echoWet.connect(wetMaster);
+      lightsGain.connect(gatedConv); gatedConv.connect(gatedEnv); gatedEnv.connect(gatedAmt); gatedAmt.connect(wetMaster);
+      lightsGain.connect(echoSend); echoSend.connect(echoDelay); echoDelay.connect(echoBp); echoBp.connect(echoFb); echoFb.connect(echoDelay); echoBp.connect(echoWet); echoWet.connect(wetMaster);
 
       riserGain.connect(wetMaster);
       rewindGain.connect(wetMaster);
       wetMaster.connect(output);
 
-      // Capture ScriptProcessor / Analyser snapshot for reverse rewind burst
       var analyser = c.createAnalyser();
       analyser.fftSize = 2048;
       input.connect(analyser);
@@ -15451,16 +15360,14 @@ W.__V481={ENG:ENG,SPEC:SPEC,BR:BR,err:'',note:note,noteEnd:noteEnd,kill:killAll,
         gatedConv: gatedConv, gatedEnv: gatedEnv, gatedAmt: gatedAmt,
         echoDelay: echoDelay, echoFb: echoFb, echoSend: echoSend, echoWet: echoWet,
         riserGain: riserGain, rewindGain: rewindGain, analyser: analyser,
-        riserSrc: null, riserBp: null, rewindSrc: null,
+        riserSrc: null, rewindSrc: null,
         disposables: [vhsLfo, vhsHissSrc]
       };
       return graph;
     }
 
     function spliceIntoMaster() {
-      var c = getCtx();
-      var mo = getMO();
-      var gD = W.ABU_GD;
+      var c = getCtx(), mo = getMO(), gD = W.ABU_GD;
       if (!c || !mo || !mo.o || !gD || hooked) return false;
       try {
         var g = buildGraph(c);
@@ -15481,58 +15388,44 @@ W.__V481={ENG:ENG,SPEC:SPEC,BR:BR,err:'',note:note,noteEnd:noteEnd,kill:killAll,
       var now = (typeof t === 'number') ? t : c.currentTime;
       var any = isAnyActive();
 
-      // Exact bypass when all FX amounts == 0 -> audio untouched!
       graph.dryBypass.gain.setTargetAtTime(any ? 0 : 1, now, SMOOTH);
       graph.wetMaster.gain.setTargetAtTime(any ? 1 : 0, now, SMOOTH);
 
-      // VHS
-      var vhs = computeEffectiveAmt('vhs');
+      var vhs = eff('vhs');
       graph.vhsDry.gain.setTargetAtTime(1 - vhs, now, SMOOTH);
       graph.vhsWet.gain.setTargetAtTime(vhs, now, SMOOTH);
       graph.vhsLfoDepth.gain.setTargetAtTime(vhs * 0.0028, now, SMOOTH);
       graph.vhsLp.frequency.setTargetAtTime(lerp(20000, 3100, vhs), now, SMOOTH);
       graph.vhsHissG.gain.setTargetAtTime(vhs * 0.012, now, SMOOTH);
 
-      // Walkie
-      var wk = computeEffectiveAmt('walkie');
+      var wk = eff('walkie');
       graph.walkieDry.gain.setTargetAtTime(1 - wk, now, SMOOTH);
       graph.walkieWet.gain.setTargetAtTime(wk * 1.15, now, SMOOTH);
 
-      // Lights out
-      var lo = computeEffectiveAmt('lightsOut');
-      var loFreq = 20000 * Math.pow(180 / 20000, lo);
-      graph.lightsLp.frequency.setTargetAtTime(loFreq, now, 0.035);
+      var lo = eff('lightsOut');
+      graph.lightsLp.frequency.setTargetAtTime(20000 * Math.pow(180 / 20000, lo), now, 0.035);
       graph.lightsGain.gain.setTargetAtTime(lerp(1, 0.22, lo), now, 0.035);
 
-      // Gated reverb mix level
-      var gr = computeEffectiveAmt('gatedReverb');
+      var gr = eff('gatedReverb');
       graph.gatedAmt.gain.setTargetAtTime(gr * 0.85, now, SMOOTH);
 
-      // Echo throw
-      var ec = computeEffectiveAmt('echoThrow');
+      var ec = eff('echoThrow');
       var p = getP();
       var bpm = clamp((p && p.bpm) ? p.bpm : 96, 40, 240);
-      var beatSec = 60 / bpm;
-      graph.echoDelay.delayTime.setTargetAtTime(clamp(beatSec * 0.75, 0.08, 1.4), now, 0.03);
+      graph.echoDelay.delayTime.setTargetAtTime(clamp((60 / bpm) * state.echoDiv, 0.08, 1.4), now, 0.03);
       graph.echoSend.gain.setTargetAtTime(ec, now, SMOOTH);
       graph.echoWet.gain.setTargetAtTime(ec * 0.75, now, SMOOTH);
-      graph.echoFb.gain.setTargetAtTime(lerp(0.3, 0.72, ec), now, SMOOTH);
+      graph.echoFb.gain.setTargetAtTime(lerp(0.3, 0.74, ec), now, SMOOTH);
 
-      // Riser level (sweep triggered via trigger('riser'))
-      var rs = computeEffectiveAmt('riser');
+      var rs = eff('riser');
       if (rs <= 0.001 && graph.riserSrc) {
-        try { graph.riserSrc.stop(now + 0.05); } catch (e) {}
+        try { graph.riserSrc.stop(now + 0.04); } catch (e) {}
         graph.riserSrc = null;
       }
       graph.riserGain.gain.setTargetAtTime(rs * 0.28, now, SMOOTH);
+      graph.rewindGain.gain.setTargetAtTime(eff('rewind') * 0.9, now, SMOOTH);
 
-      // Rewind level
-      var rw = computeEffectiveAmt('rewind');
-      graph.rewindGain.gain.setTargetAtTime(rw * 0.9, now, SMOOTH);
-
-      // Tape stop neutral restore when released
-      var ts = computeEffectiveAmt('tapeStop');
-      if (ts <= 0.001) {
+      if (eff('tapeStop') <= 0.001) {
         graph.tapeDry.gain.setTargetAtTime(1, now, 0.025);
         graph.tapeWet.gain.setTargetAtTime(0, now, 0.025);
         graph.tapeDelay.delayTime.setTargetAtTime(0.001, now, 0.025);
@@ -15541,10 +15434,10 @@ W.__V481={ENG:ENG,SPEC:SPEC,BR:BR,err:'',note:note,noteEnd:noteEnd,kill:killAll,
 
     function triggerGateEnvelope(when) {
       if (!graph) return;
+      var gr = eff('gatedReverb');
+      if (gr <= 0.001) return;
       var c = graph.ctx;
       var t = Math.max(c.currentTime, when || 0);
-      var gr = computeEffectiveAmt('gatedReverb');
-      if (gr <= 0.001) return;
       var hold = clamp(state.gatedDecayMs / 1000, 0.06, 0.6);
       var g = graph.gatedEnv.gain;
       g.cancelScheduledValues(t);
@@ -15557,9 +15450,8 @@ W.__V481={ENG:ENG,SPEC:SPEC,BR:BR,err:'',note:note,noteEnd:noteEnd,kill:killAll,
     function triggerTapeStop(on) {
       state.active.tapeStop = !!on;
       state.amounts.tapeStop = on ? 1 : 0;
-      if (!graph) return;
-      var c = graph.ctx;
-      var now = c.currentTime;
+      if (!graph) { notifyUi(); return; }
+      var c = graph.ctx, now = c.currentTime;
       var dur = clamp((state.tapeStopMs || 200) / 1000, 0.08, 1.0);
       applyAll(now);
       if (on) {
@@ -15569,7 +15461,6 @@ W.__V481={ENG:ENG,SPEC:SPEC,BR:BR,err:'',note:note,noteEnd:noteEnd,kill:killAll,
         graph.tapeDry.gain.setValueAtTime(0, now);
         graph.tapeWet.gain.setValueAtTime(1, now);
         graph.tapeDelay.delayTime.setValueAtTime(0.001, now);
-        // Increasing delay time ramps instantaneous pitch down smoothly toward 0 over ~200 ms
         graph.tapeDelay.delayTime.linearRampToValueAtTime(dur * 0.95, now + dur);
         graph.tapeWet.gain.setValueAtTime(1, now + dur * 0.55);
         graph.tapeWet.gain.linearRampToValueAtTime(0.0001, now + dur + 0.04);
@@ -15581,87 +15472,54 @@ W.__V481={ENG:ENG,SPEC:SPEC,BR:BR,err:'',note:note,noteEnd:noteEnd,kill:killAll,
         graph.tapeDry.gain.setTargetAtTime(1, now, 0.015);
         graph.tapeWet.gain.setTargetAtTime(0, now, 0.015);
       }
+      notifyUi();
     }
 
     function triggerRiser(on) {
       state.active.riser = !!on;
-      if (!on) {
-        state.amounts.riser = 0;
-        applyAll();
-        return;
-      }
-      state.amounts.riser = Math.max(state.amounts.riser, 0.75);
-      if (!graph) return;
-      var c = graph.ctx;
-      var now = c.currentTime;
-      var p = getP();
+      if (!on) { state.amounts.riser = 0; applyAll(); notifyUi(); return; }
+      state.amounts.riser = Math.max(state.amounts.riser, 0.78);
+      if (!graph) { notifyUi(); return; }
+      var c = graph.ctx, now = c.currentTime, p = getP();
       var bpm = clamp((p && p.bpm) ? p.bpm : 96, 40, 240);
-      var bars = clamp(state.riserBars || 1, 1, 2);
-      var dur = (60 / bpm) * 4 * bars;
-
-      if (graph.riserSrc) {
-        try { graph.riserSrc.stop(now); } catch (e) {}
-      }
+      var dur = (60 / bpm) * 4 * clamp(state.riserBars || 1, 1, 2);
+      if (graph.riserSrc) try { graph.riserSrc.stop(now); } catch (e) {}
       var src = c.createBufferSource();
       src.buffer = ensureNoiseBuffer(c, Math.max(2, dur + 0.2));
       src.loop = true;
       var bp = c.createBiquadFilter();
-      bp.type = 'bandpass';
-      bp.Q.value = 3.2;
+      bp.type = 'bandpass'; bp.Q.value = 3.2;
       bp.frequency.setValueAtTime(180, now);
       bp.frequency.exponentialRampToValueAtTime(6800, now + dur);
-
       var env = c.createGain();
       env.gain.setValueAtTime(0.001, now);
       env.gain.exponentialRampToValueAtTime(1.0, now + dur * 0.96);
       env.gain.linearRampToValueAtTime(0.0001, now + dur + 0.04);
-
-      src.connect(bp);
-      bp.connect(env);
-      env.connect(graph.riserGain);
-      src.start(now);
-      src.stop(now + dur + 0.06);
+      src.connect(bp); bp.connect(env); env.connect(graph.riserGain);
+      src.start(now); src.stop(now + dur + 0.06);
       graph.riserSrc = src;
-      graph.riserBp = bp;
-      applyAll(now);
+      applyAll(now); notifyUi();
       src.onended = function () {
         if (graph && graph.riserSrc === src) {
-          graph.riserSrc = null;
-          state.active.riser = false;
-          state.amounts.riser = 0;
-          applyAll();
+          graph.riserSrc = null; state.active.riser = false; state.amounts.riser = 0; applyAll(); notifyUi();
         }
       };
     }
 
     function triggerRewind(on) {
       state.active.rewind = !!on;
-      if (!on) {
-        state.amounts.rewind = 0;
-        clearTimeout(rewindTimer);
-        applyAll();
-        return;
-      }
+      if (!on) { state.amounts.rewind = 0; clearTimeout(rewindTimer); applyAll(); notifyUi(); return; }
       state.amounts.rewind = Math.max(state.amounts.rewind, 0.85);
-      if (!graph) return;
-      var c = graph.ctx;
-      var now = c.currentTime;
-      var n = graph.analyser.fftSize;
-      var snap = new Float32Array(n);
+      if (!graph) { notifyUi(); return; }
+      var c = graph.ctx, now = c.currentTime;
+      var n = graph.analyser.fftSize, snap = new Float32Array(n);
       graph.analyser.getFloatTimeDomainData(snap);
-      var out = c.createBuffer(1, n, c.sampleRate);
-      var d = out.getChannelData(0);
-      for (var i = 0; i < n; i++) {
-        var win = Math.sin(Math.PI * (i / (n - 1)));
-        d[i] = snap[n - 1 - i] * win * 1.4;
-      }
+      var out = c.createBuffer(1, n, c.sampleRate), d = out.getChannelData(0);
+      for (var i = 0; i < n; i++) d[i] = snap[n - 1 - i] * Math.sin(Math.PI * (i / (n - 1))) * 1.4;
       rewindBuf = out;
-      if (graph.rewindSrc) {
-        try { graph.rewindSrc.stop(now); } catch (e) {}
-      }
+      if (graph.rewindSrc) try { graph.rewindSrc.stop(now); } catch (e) {}
       var src = c.createBufferSource();
-      src.buffer = rewindBuf;
-      src.loop = true;
+      src.buffer = rewindBuf; src.loop = true;
       src.playbackRate.setValueAtTime(0.85, now);
       src.playbackRate.exponentialRampToValueAtTime(2.6, now + 0.42);
       var env = c.createGain();
@@ -15669,53 +15527,34 @@ W.__V481={ENG:ENG,SPEC:SPEC,BR:BR,err:'',note:note,noteEnd:noteEnd,kill:killAll,
       env.gain.linearRampToValueAtTime(0.95, now + 0.025);
       env.gain.setValueAtTime(0.95, now + 0.34);
       env.gain.linearRampToValueAtTime(0.0001, now + 0.45);
-      src.connect(env);
-      env.connect(graph.rewindGain);
-      src.start(now);
-      src.stop(now + 0.47);
+      src.connect(env); env.connect(graph.rewindGain);
+      src.start(now); src.stop(now + 0.47);
       graph.rewindSrc = src;
-      applyAll(now);
+      applyAll(now); notifyUi();
       clearTimeout(rewindTimer);
       rewindTimer = setTimeout(function () {
-        state.active.rewind = false;
-        state.amounts.rewind = 0;
-        applyAll();
+        state.active.rewind = false; state.amounts.rewind = 0; applyAll(); notifyUi();
       }, 480);
     }
 
-    function setAmount(key, val) {
-      if (PERF_FX_KEYS.indexOf(key) === -1) return;
-      state.amounts[key] = clamp(+val || 0, 0, 1);
-      state.active[key] = state.amounts[key] > 0.001;
-      spliceIntoMaster();
-      applyAll();
-    }
-
-    function trigger(key, on) {
-      if (PERF_FX_KEYS.indexOf(key) === -1) return;
-      spliceIntoMaster();
-      if (key === 'tapeStop') return triggerTapeStop(on);
-      if (key === 'riser') return triggerRiser(on);
-      if (key === 'rewind') return triggerRewind(on);
-      state.active[key] = !!on;
-      state.amounts[key] = on ? (key === 'gatedReverb' ? 0.8 : 0.85) : 0;
-      applyAll();
-      if (key === 'gatedReverb' && on) triggerGateEnvelope();
+    function resetAll() {
+      clearTimeout(rewindTimer);
+      PERF_FX_KEYS.forEach(function (k) { state.amounts[k] = 0; state.active[k] = false; });
+      if (graph && graph.riserSrc) { try { graph.riserSrc.stop(); } catch (e) {} graph.riserSrc = null; }
+      if (graph && graph.rewindSrc) { try { graph.rewindSrc.stop(); } catch (e) {} graph.rewindSrc = null; }
+      applyAll(); notifyUi();
     }
 
     var api = {
       name: 'AbuPerfFX',
       keys: PERF_FX_KEYS.slice(),
       labels: PERF_FX_LABELS,
-      init: function (params) {
-        if (params) api.update(params);
-        spliceIntoMaster();
-        return api;
-      },
+      init: function (params) { if (params) api.update(params); spliceIntoMaster(); return api; },
       update: function (params) {
         if (!params || typeof params !== 'object') return;
         if (typeof params.tapeStopMs === 'number') state.tapeStopMs = clamp(params.tapeStopMs, 80, 1000);
         if (typeof params.riserBars === 'number') state.riserBars = clamp(Math.round(params.riserBars), 1, 2);
+        if (typeof params.echoDiv === 'number') state.echoDiv = clamp(params.echoDiv, 0.25, 2.0);
         if (typeof params.gatedDecayMs === 'number') {
           state.gatedDecayMs = clamp(params.gatedDecayMs, 60, 600);
           if (graph) graph.gatedConv.buffer = makeGatedIR(graph.ctx, state.gatedDecayMs / 1000);
@@ -15728,36 +15567,47 @@ W.__V481={ENG:ENG,SPEC:SPEC,BR:BR,err:'',note:note,noteEnd:noteEnd,kill:killAll,
             state.active[k] = state.amounts[k] > 0.001;
           }
         }
-        applyAll();
+        applyAll(); notifyUi();
       },
       noteOn: function (note, vel) {
-        if (state.amounts.gatedReverb > 0.001 && (vel === undefined || vel > 0)) {
-          triggerGateEnvelope();
-        }
+        if (state.amounts.gatedReverb > 0.001 && (vel === undefined || vel > 0)) triggerGateEnvelope();
       },
       noteOff: function () {},
       dispose: function () {
         clearTimeout(rewindTimer);
         if (graph) {
           try {
-            var mo = getMO();
-            var gD = W.ABU_GD;
-            if (hooked && mo && mo.o && gD) {
-              mo.o.disconnect(graph.input);
-              graph.output.disconnect(gD);
-              mo.o.connect(gD);
-            }
+            var mo = getMO(), gD = W.ABU_GD;
+            if (hooked && mo && mo.o && gD) { mo.o.disconnect(graph.input); graph.output.disconnect(gD); mo.o.connect(gD); }
             graph.disposables.forEach(function (n) { try { n.stop(); } catch (e) {} });
             if (graph.riserSrc) try { graph.riserSrc.stop(); } catch (e) {}
             if (graph.rewindSrc) try { graph.rewindSrc.stop(); } catch (e) {}
           } catch (e) {}
         }
-        hooked = false;
-        graph = null;
+        hooked = false; graph = null;
       },
-      setAmount: setAmount,
-      trigger: trigger,
+      setAmount: function (key, val) {
+        if (PERF_FX_KEYS.indexOf(key) === -1) return;
+        state.amounts[key] = clamp(+val || 0, 0, 1);
+        state.active[key] = state.amounts[key] > 0.001;
+        spliceIntoMaster(); applyAll(); notifyUi();
+      },
+      trigger: function (key, on) {
+        if (PERF_FX_KEYS.indexOf(key) === -1) return;
+        spliceIntoMaster();
+        if (key === 'tapeStop') return triggerTapeStop(on);
+        if (key === 'riser') return triggerRiser(on);
+        if (key === 'rewind') return triggerRewind(on);
+        state.active[key] = !!on;
+        state.amounts[key] = on ? (key === 'gatedReverb' ? 0.8 : 0.85) : 0;
+        applyAll();
+        if (key === 'gatedReverb' && on) triggerGateEnvelope();
+        notifyUi();
+      },
       triggerGate: triggerGateEnvelope,
+      resetAll: resetAll,
+      setUiCallback: function (fn) { onUiChange = fn; },
+      attachIfReady: spliceIntoMaster,
       getState: function () {
         return {
           hooked: hooked,
@@ -15766,10 +15616,10 @@ W.__V481={ENG:ENG,SPEC:SPEC,BR:BR,err:'',note:note,noteEnd:noteEnd,kill:killAll,
           bypassed: !isAnyActive(),
           tapeStopMs: state.tapeStopMs,
           riserBars: state.riserBars,
-          gatedDecayMs: state.gatedDecayMs
+          gatedDecayMs: state.gatedDecayMs,
+          echoDiv: state.echoDiv
         };
-      },
-      attachIfReady: spliceIntoMaster
+      }
     };
     safeRegister('AbuPerfFX', api);
     return api;
@@ -15777,52 +15627,33 @@ W.__V481={ENG:ENG,SPEC:SPEC,BR:BR,err:'',note:note,noteEnd:noteEnd,kill:killAll,
 
   /* ═══════════════════════════════════════════════════════════════════════
      MODULE 2: AbuSidechain — Dedicated GainNode Ducking Envelope
-     Attack: 5 ms · Release: 150 ms · Ratios: 1/4, 1/8, 1/2 of tempo
-     Triggers: External MIDI Note 36 Ch 10 OR Internal kick / tempo pump
+     Attack: 5 ms · Release: 150 ms · Ratios: 1/4, 1/8, 1/2
+     Triggers: MIDI Note 36 Ch 10 (0x99), Internal kick (pat[0]/hit 0), Clock
      ═══════════════════════════════════════════════════════════════════════ */
   var AbuSidechain = (function () {
     var DIV_BEATS = { '1/4': 1.0, '1/8': 0.5, '1/2': 2.0 };
     var state = {
-      enabled: false,
-      depth: 0.72,        // 0..1 max attenuation
-      attackMs: 5,        // fixed default 5 ms
-      releaseMs: 150,     // fixed default 150 ms
-      ratio: '1/4',       // '1/4' | '1/8' | '1/2'
-      source: 'both',     // 'midi' | 'internal' | 'clock' | 'both'
-      trigCount: 0,
-      lastGain: 1
+      enabled: false, depth: 0.72, attackMs: 5, releaseMs: 150,
+      ratio: '1/4', source: 'both', trigCount: 0, lastGain: 1
     };
-    var scGain = null;
-    var hookedBus = false;
-    var clockTimer = 0;
-    var midiBound = new WeakSet();
+    var scGain = null, hookedBus = false, clockTimer = 0;
+    var midiBound = new WeakSet(), onPulse = null;
 
     function computeDivisionMs(ratio, bpm) {
-      var b = clamp(bpm || 96, 40, 240);
-      var beats = DIV_BEATS[ratio] || 1.0;
-      return (60000 / b) * beats;
+      return (60000 / clamp(bpm || 96, 40, 240)) * (DIV_BEATS[ratio] || 1.0);
     }
-
     function computeEnvelopeGain(elapsedSec, depth, attackSec, releaseSec) {
-      var d = clamp(depth, 0, 1);
-      var atk = Math.max(0.001, attackSec);
-      var rel = Math.max(0.005, releaseSec);
+      var d = clamp(depth, 0, 1), atk = Math.max(0.001, attackSec), rel = Math.max(0.005, releaseSec);
       var floor = 1 - d;
       if (elapsedSec < 0) return 1;
-      if (elapsedSec <= atk) {
-        return lerp(1, floor, elapsedSec / atk);
-      }
+      if (elapsedSec <= atk) return lerp(1, floor, elapsedSec / atk);
       var rt = elapsedSec - atk;
       if (rt >= rel) return 1;
-      // Exponential-feel recovery from floor to 1.0 over release window
       var p = rt / rel;
       return floor + (1 - floor) * (1 - Math.pow(1 - p, 2));
     }
-
     function spliceBus() {
-      var c = getCtx();
-      var trNode = getTr();
-      var dryNode = getDryB();
+      var c = getCtx(), trNode = getTr(), dryNode = getDryB();
       if (!c || !trNode || !dryNode || hookedBus) return false;
       try {
         scGain = c.createGain();
@@ -15832,15 +15663,13 @@ W.__V481={ENG:ENG,SPEC:SPEC,BR:BR,err:'',note:note,noteEnd:noteEnd,kill:killAll,
         scGain.connect(dryNode);
         hookedBus = true;
         return true;
-      } catch (e) {
-        return false;
-      }
+      } catch (e) { return false; }
     }
-
     function duck(when) {
       state.trigCount++;
       if (!state.enabled) return;
       spliceBus();
+      if (typeof onPulse === 'function') { try { onPulse(); } catch (e) {} }
       if (!scGain) return;
       var c = scGain.context;
       var t = Math.max(c.currentTime, typeof when === 'number' ? when : c.currentTime);
@@ -15854,60 +15683,39 @@ W.__V481={ENG:ENG,SPEC:SPEC,BR:BR,err:'',note:note,noteEnd:noteEnd,kill:killAll,
       g.linearRampToValueAtTime(1.0, t + atk + rel);
       state.lastGain = floor;
     }
-
     function handleMidiMessage(ev) {
       if (!ev || !ev.data || ev.data.length < 3) return;
-      var status = ev.data[0];
-      var note = ev.data[1];
-      var vel = ev.data[2];
-      var isNoteOn = (status & 0xF0) === 0x90 && vel > 0;
-      var channelZeroBased = status & 0x0F; // Channel 10 == 9 zero-based
-      if (isNoteOn && channelZeroBased === 9 && note === 36) {
-        if (state.source === 'midi' || state.source === 'both') {
-          duck();
-        }
+      var status = ev.data[0], note = ev.data[1], vel = ev.data[2];
+      if ((status & 0xF0) === 0x90 && vel > 0 && (status & 0x0F) === 9 && note === 36) {
+        if (state.source === 'midi' || state.source === 'both') duck();
       }
     }
-
     function bindMidiInputs() {
       try {
         if (!navigator.requestMIDIAccess) return;
         navigator.requestMIDIAccess().then(function (acc) {
           var bind = function () {
             acc.inputs.forEach(function (inp) {
-              if (!midiBound.has(inp)) {
-                midiBound.add(inp);
-                inp.addEventListener('midimessage', handleMidiMessage);
-              }
+              if (!midiBound.has(inp)) { midiBound.add(inp); inp.addEventListener('midimessage', handleMidiMessage); }
             });
           };
-          bind();
-          acc.addEventListener('statechange', bind);
+          bind(); acc.addEventListener('statechange', bind);
         }).catch(function () {});
       } catch (e) {}
     }
-
     function restartClock() {
-      clearInterval(clockTimer);
-      clockTimer = 0;
+      clearInterval(clockTimer); clockTimer = 0;
       if (!state.enabled || state.source !== 'clock') return;
       var p = getP();
-      var ms = Math.max(60, computeDivisionMs(state.ratio, p && p.bpm));
-      clockTimer = setInterval(function () {
-        if (state.enabled && state.source === 'clock') duck();
-      }, ms);
+      clockTimer = setInterval(function () { if (state.enabled && state.source === 'clock') duck(); }, Math.max(60, computeDivisionMs(state.ratio, p && p.bpm)));
     }
-
     function onStepHook(s, when) {
       if (!state.enabled) return;
       var idx = s & 15;
-      var beats = DIV_BEATS[state.ratio] || 1.0;
-      var stepDiv = Math.max(1, Math.round(beats * 4)); // 16th steps per division: 1/4=4, 1/8=2, 1/2=8
+      var stepDiv = Math.max(1, Math.round((DIV_BEATS[state.ratio] || 1.0) * 4));
       if (state.source === 'internal' || state.source === 'both') {
         var pt = getPat();
-        if (pt && pt[0] && pt[0][idx]) {
-          duck(when);
-        }
+        if (pt && pt[0] && pt[0][idx]) duck(when);
       } else if (state.source === 'clock' && (idx % stepDiv === 0)) {
         duck(when);
       }
@@ -15916,12 +15724,7 @@ W.__V481={ENG:ENG,SPEC:SPEC,BR:BR,err:'',note:note,noteEnd:noteEnd,kill:killAll,
     var api = {
       name: 'AbuSidechain',
       ratios: ['1/4', '1/8', '1/2'],
-      init: function (params) {
-        if (params) api.update(params);
-        spliceBus();
-        bindMidiInputs();
-        return api;
-      },
+      init: function (params) { if (params) api.update(params); spliceBus(); bindMidiInputs(); return api; },
       update: function (params) {
         if (!params || typeof params !== 'object') return;
         if (typeof params.enabled === 'boolean') state.enabled = params.enabled;
@@ -15936,40 +15739,28 @@ W.__V481={ENG:ENG,SPEC:SPEC,BR:BR,err:'',note:note,noteEnd:noteEnd,kill:killAll,
         }
         restartClock();
       },
-      noteOn: function (note, vel, when) {
-        // Allows direct noteOn(36, vel) testing as MIDI kick trigger
-        if (note === 36 && (vel === undefined || vel > 0)) duck(when);
-      },
+      noteOn: function (note, vel, when) { if (note === 36 && (vel === undefined || vel > 0)) duck(when); },
       noteOff: function () {},
       dispose: function () {
-        clearInterval(clockTimer);
-        clockTimer = 0;
+        clearInterval(clockTimer); clockTimer = 0;
         if (hookedBus && scGain) {
           try {
-            var trNode = getTr();
-            var dryNode = getDryB();
-            if (trNode && dryNode) {
-              trNode.disconnect(scGain);
-              scGain.disconnect(dryNode);
-              trNode.connect(dryNode);
-            }
+            var trNode = getTr(), dryNode = getDryB();
+            if (trNode && dryNode) { trNode.disconnect(scGain); scGain.disconnect(dryNode); trNode.connect(dryNode); }
           } catch (e) {}
         }
-        hookedBus = false;
-        scGain = null;
+        hookedBus = false; scGain = null;
       },
       trigger: duck,
       onMidiMessage: handleMidiMessage,
       onStep: onStepHook,
+      setPulseCallback: function (fn) { onPulse = fn; },
       computeDivisionMs: computeDivisionMs,
       computeEnvelopeGain: computeEnvelopeGain,
       attachIfReady: spliceBus,
       getState: function () {
         var p = getP();
-        return Object.assign({}, state, {
-          hooked: hookedBus,
-          divisionMs: computeDivisionMs(state.ratio, p && p.bpm)
-        });
+        return Object.assign({}, state, { hooked: hookedBus, divisionMs: computeDivisionMs(state.ratio, p && p.bpm) });
       }
     };
     safeRegister('AbuSidechain', api);
@@ -15977,10 +15768,8 @@ W.__V481={ENG:ENG,SPEC:SPEC,BR:BR,err:'',note:note,noteEnd:noteEnd,kill:killAll,
   })();
 
   /* ═══════════════════════════════════════════════════════════════════════
-     MODULE 3: AbuSixMachines — 6 Macro-Coupled Drum Sub-Engines
-     (inspired by SIX MACHINES concepts)
-     Sub-engines: kick, snare, toms, fmDrum, hats, clap
-     Each exposes { k1, k2, k3, k4 } normalized [0..1] with mapping curves.
+     MODULE 3: AbuSixMachines — 6 Macro Drum Engines + Per-Machine Mixer
+     (inspired by SIX MACHINES concepts: Level, Pan, Drive, Mute/Solo per machine)
      ═══════════════════════════════════════════════════════════════════════ */
   var FM_MOD_RATIOS = [
     { label: '1:1', ratio: 1.0, metal: 0.0, decayScale: 0.7 },
@@ -15991,12 +15780,9 @@ W.__V481={ENG:ENG,SPEC:SPEC,BR:BR,err:'',note:note,noteEnd:noteEnd,kill:killAll,
     { label: 'CRASH', ratio: 5.17, metal: 0.9, decayScale: 2.2 },
     { label: 'INDUSTRY', ratio: 7.09, metal: 1.0, decayScale: 1.4 }
   ];
-
   function zoneLabel(labels, v) {
-    var i = Math.min(labels.length - 1, Math.max(0, Math.floor(clamp(v, 0, 0.9999) * labels.length)));
-    return labels[i];
+    return labels[Math.min(labels.length - 1, Math.max(0, Math.floor(clamp(v, 0, 0.9999) * labels.length)))];
   }
-
   function mapMacros(machineId, m) {
     var k1 = clamp(m.k1 !== undefined ? m.k1 : 0.5, 0, 1);
     var k2 = clamp(m.k2 !== undefined ? m.k2 : 0.5, 0, 1);
@@ -16004,72 +15790,43 @@ W.__V481={ENG:ENG,SPEC:SPEC,BR:BR,err:'',note:note,noteEnd:noteEnd,kill:killAll,
     var k4 = clamp(m.k4 !== undefined ? m.k4 : 0.5, 0, 1);
 
     if (machineId === 'kick') {
-      // KICK: TUNE (SUB/LOW/MID/HIGH), BEND (FLAT/SYNTAKT/DROP/SIMMONS),
-      //       DECAY (SHORT/SYNTAKT/RING/BOOM), SKIN (SOFT/SYNTAKT/WOOD/METAL)
       return {
-        tuneHz: lerp(38, 125, k1 * k1),
-        tuneZone: zoneLabel(['SUB', 'LOW', 'MID', 'HIGH'], k1),
-        bendMult: lerp(1.15, 7.5, Math.pow(k2, 1.35)),
-        bendTime: lerp(0.018, 0.14, k2),
-        bendZone: zoneLabel(['FLAT', 'SYNTAKT', 'DROP', 'SIMMONS'], k2),
-        decaySec: lerp(0.09, 1.25, Math.pow(k3, 1.5)),
-        decayZone: zoneLabel(['SHORT', 'SYNTAKT', 'RING', 'BOOM'], k3),
-        skinClick: lerp(0.04, 0.9, k4),
-        skinDrive: lerp(0.05, 0.85, k4 * k4),
-        skinFreq: lerp(420, 4600, k4),
-        skinZone: zoneLabel(['SOFT', 'SYNTAKT', 'WOOD', 'METAL'], k4)
+        tuneHz: lerp(38, 125, k1 * k1), tuneZone: zoneLabel(['SUB', 'LOW', 'MID', 'HIGH'], k1),
+        bendMult: lerp(1.15, 7.5, Math.pow(k2, 1.35)), bendTime: lerp(0.018, 0.14, k2), bendZone: zoneLabel(['FLAT', 'SYNTAKT', 'DROP', 'SIMMONS'], k2),
+        decaySec: lerp(0.09, 1.25, Math.pow(k3, 1.5)), decayZone: zoneLabel(['SHORT', 'SYNTAKT', 'RING', 'BOOM'], k3),
+        skinClick: lerp(0.04, 0.9, k4), skinDrive: lerp(0.05, 0.85, k4 * k4), skinFreq: lerp(420, 4600, k4), skinZone: zoneLabel(['SOFT', 'SYNTAKT', 'WOOD', 'METAL'], k4)
       };
     }
     if (machineId === 'snare') {
       return {
-        tuneHz: lerp(120, 320, k1),
-        bodyAmt: lerp(0.2, 1.0, k2),
-        bodyRingQ: lerp(1.5, 10, k2),
-        snapAmt: lerp(0.15, 1.0, k3),
-        snapFilterHz: lerp(1200, 6500, k3),
-        decaySec: lerp(0.08, 0.55, Math.pow(k4, 1.3))
+        tuneHz: lerp(120, 320, k1), bodyAmt: lerp(0.2, 1.0, k2), bodyRingQ: lerp(1.5, 10, k2),
+        snapAmt: lerp(0.15, 1.0, k3), snapFilterHz: lerp(1200, 6500, k3), decaySec: lerp(0.08, 0.55, Math.pow(k4, 1.3))
       };
     }
     if (machineId === 'toms') {
       return {
-        tuneHz: lerp(65, 290, k1),
-        sweepMult: lerp(1.1, 3.6, k2),
-        decaySec: lerp(0.12, 0.9, Math.pow(k3, 1.3)),
-        punch: lerp(0.1, 0.95, k4),
-        toneHz: lerp(500, 3200, k4)
+        tuneHz: lerp(65, 290, k1), sweepMult: lerp(1.1, 3.6, k2),
+        decaySec: lerp(0.12, 0.9, Math.pow(k3, 1.3)), punch: lerp(0.1, 0.95, k4), toneHz: lerp(500, 3200, k4)
       };
     }
     if (machineId === 'fmDrum') {
-      // FM DRUM / CYMBAL: PITCH, MOD (1:1, 1.41, 2:1, BELL, RIDE, CRASH, INDUSTRY), AMOUNT, DECAY
-      var idx = Math.min(FM_MOD_RATIOS.length - 1, Math.floor(clamp(k2, 0, 0.9999) * FM_MOD_RATIOS.length));
-      var modEntry = FM_MOD_RATIOS[idx];
+      var modEntry = FM_MOD_RATIOS[Math.min(FM_MOD_RATIOS.length - 1, Math.floor(clamp(k2, 0, 0.9999) * FM_MOD_RATIOS.length))];
       return {
-        pitchHz: lerp(70, 520, Math.pow(k1, 1.3)),
-        modRatio: modEntry.ratio,
-        modLabel: modEntry.label,
-        metalMix: modEntry.metal,
-        modAmount: lerp(20, 2600, Math.pow(k3, 1.4)),
+        pitchHz: lerp(70, 520, Math.pow(k1, 1.3)), modRatio: modEntry.ratio, modLabel: modEntry.label,
+        metalMix: modEntry.metal, modAmount: lerp(20, 2600, Math.pow(k3, 1.4)),
         decaySec: lerp(0.07, 1.4, Math.pow(k4, 1.35)) * modEntry.decayScale
       };
     }
     if (machineId === 'hats') {
-      // HATS: TUNE, DECAY, METAL, CRISP
       return {
-        baseHz: lerp(2200, 7800, k1),
-        decaySec: lerp(0.025, 0.65, Math.pow(k2, 1.65)),
-        metalAmt: lerp(0.15, 1.0, k3),
-        crispHz: lerp(4200, 12500, k4),
-        crispQ: lerp(0.7, 3.2, k4)
+        baseHz: lerp(2200, 7800, k1), decaySec: lerp(0.025, 0.65, Math.pow(k2, 1.65)),
+        metalAmt: lerp(0.15, 1.0, k3), crispHz: lerp(4200, 12500, k4), crispQ: lerp(0.7, 3.2, k4)
       };
     }
-    // CLAP: TUNE, SPREAD, ROOM, MORPH (CLAP/RIM/COWBELL)
     return {
-      tuneHz: lerp(650, 2400, k1),
-      spreadSec: lerp(0.004, 0.045, k2),
-      roomMix: lerp(0, 0.78, k3),
-      roomDecay: lerp(0.09, 0.6, k3),
-      morph: k4,
-      morphZone: k4 < 0.34 ? 'CLAP' : (k4 < 0.67 ? 'RIM' : 'COWBELL')
+      tuneHz: lerp(650, 2400, k1), spreadSec: lerp(0.004, 0.045, k2),
+      roomMix: lerp(0, 0.78, k3), roomDecay: lerp(0.09, 0.6, k3),
+      morph: k4, morphZone: k4 < 0.34 ? 'CLAP' : (k4 < 0.67 ? 'RIM' : 'COWBELL')
     };
   }
 
@@ -16091,10 +15848,26 @@ W.__V481={ENG:ENG,SPEC:SPEC,BR:BR,err:'',note:note,noteEnd:noteEnd,kill:killAll,
       hats:   { k1: 0.55, k2: 0.25, k3: 0.60, k4: 0.65 },
       clap:   { k1: 0.50, k2: 0.45, k3: 0.35, k4: 0.12 }
     };
+    var mixer = {
+      kick:   { level: 0.95, pan: 0.0,  drive: 0.15, mute: false, solo: false },
+      snare:  { level: 0.85, pan: 0.0,  drive: 0.10, mute: false, solo: false },
+      toms:   { level: 0.82, pan: -0.2, drive: 0.08, mute: false, solo: false },
+      fmDrum: { level: 0.78, pan: 0.22, drive: 0.12, mute: false, solo: false },
+      hats:   { level: 0.75, pan: 0.18, drive: 0.05, mute: false, solo: false },
+      clap:   { level: 0.80, pan: -0.15, drive: 0.08, mute: false, solo: false }
+    };
     var state = { level: 0.85, routeToDrumBus: true, hitCount: 0, lastHit: null };
-    var outGain = null;
-    var roomConv = null;
+    var outGain = null, roomConv = null, strips = {};
 
+    function anySolo() {
+      return Object.keys(mixer).some(function (id) { return mixer[id].solo; });
+    }
+    function isAudible(id) {
+      var mx = mixer[id];
+      if (!mx) return false;
+      if (anySolo()) return mx.solo;
+      return !mx.mute;
+    }
     function getOut(c) {
       if (!outGain || outGain.context !== c) {
         outGain = c.createGain();
@@ -16104,266 +15877,127 @@ W.__V481={ENG:ENG,SPEC:SPEC,BR:BR,err:'',note:note,noteEnd:noteEnd,kill:killAll,
         var dest = (state.routeToDrumBus && getDrumBus()) ? getDrumBus() : c.destination;
         outGain.connect(dest);
         roomConv.connect(dest);
+        strips = {};
       }
       return outGain;
     }
+    function getStrip(c, id) {
+      var dest = getOut(c);
+      if (strips[id] && strips[id].ctx === c) return strips[id].input;
+      var sh = c.createWaveShaper();
+      sh.curve = makeSoftClipCurve(mixer[id].drive, 256);
+      var pan = c.createStereoPanner();
+      pan.pan.value = mixer[id].pan;
+      var g = c.createGain();
+      g.gain.value = isAudible(id) ? mixer[id].level : 0;
+      sh.connect(pan); pan.connect(g); g.connect(dest);
+      strips[id] = { ctx: c, input: sh, shaper: sh, pan: pan, gain: g };
+      return sh;
+    }
+    function applyStrip(id) {
+      var s = strips[id];
+      if (!s) return;
+      var now = s.ctx.currentTime;
+      s.gain.gain.setTargetAtTime(isAudible(id) ? mixer[id].level : 0, now, 0.015);
+      s.pan.pan.setTargetAtTime(mixer[id].pan, now, 0.015);
+      s.shaper.curve = makeSoftClipCurve(mixer[id].drive, 256);
+    }
 
     function synthKick(c, dest, t, vel, mp) {
-      var osc = c.createOscillator();
-      osc.type = 'sine';
+      var osc = c.createOscillator(); osc.type = 'sine';
       osc.frequency.setValueAtTime(mp.tuneHz * mp.bendMult, t);
       osc.frequency.exponentialRampToValueAtTime(Math.max(24, mp.tuneHz), t + mp.bendTime);
-
-      var shaper = c.createWaveShaper();
-      shaper.curve = makeSoftClipCurve(mp.skinDrive, 256);
-
+      var sh = c.createWaveShaper(); sh.curve = makeSoftClipCurve(mp.skinDrive, 256);
       var env = c.createGain();
       env.gain.setValueAtTime(0.0001, t);
       env.gain.linearRampToValueAtTime(vel * 0.95, t + 0.003);
       env.gain.exponentialRampToValueAtTime(0.0001, t + mp.decaySec);
-
-      osc.connect(shaper);
-      shaper.connect(env);
-      env.connect(dest);
-      osc.start(t);
-      osc.stop(t + mp.decaySec + 0.03);
-
-      // Skin transient click
+      osc.connect(sh); sh.connect(env); env.connect(dest);
+      osc.start(t); osc.stop(t + mp.decaySec + 0.03);
       if (mp.skinClick > 0.02) {
-        var ns = c.createBufferSource();
-        ns.buffer = ensureNoiseBuffer(c, 0.15);
-        var bp = c.createBiquadFilter();
-        bp.type = 'bandpass';
-        bp.frequency.setValueAtTime(mp.skinFreq, t);
-        bp.Q.value = 1.6;
-        var cg = c.createGain();
-        cg.gain.setValueAtTime(vel * mp.skinClick * 0.45, t);
-        cg.gain.exponentialRampToValueAtTime(0.0001, t + 0.022);
-        ns.connect(bp);
-        bp.connect(cg);
-        cg.connect(dest);
-        ns.start(t);
-        ns.stop(t + 0.03);
+        var ns = c.createBufferSource(); ns.buffer = ensureNoiseBuffer(c, 0.15);
+        var bp = c.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.setValueAtTime(mp.skinFreq, t); bp.Q.value = 1.6;
+        var cg = c.createGain(); cg.gain.setValueAtTime(vel * mp.skinClick * 0.45, t); cg.gain.exponentialRampToValueAtTime(0.0001, t + 0.022);
+        ns.connect(bp); bp.connect(cg); cg.connect(dest); ns.start(t); ns.stop(t + 0.03);
       }
     }
-
     function synthSnare(c, dest, t, vel, mp) {
-      // Body tone
-      var osc = c.createOscillator();
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(mp.tuneHz * 1.45, t);
-      osc.frequency.exponentialRampToValueAtTime(mp.tuneHz, t + 0.04);
-      var bpB = c.createBiquadFilter();
-      bpB.type = 'bandpass';
-      bpB.frequency.value = mp.tuneHz * 1.2;
-      bpB.Q.value = mp.bodyRingQ * 0.35;
-      var bg = c.createGain();
-      bg.gain.setValueAtTime(0.0001, t);
-      bg.gain.linearRampToValueAtTime(vel * mp.bodyAmt * 0.65, t + 0.002);
-      bg.gain.exponentialRampToValueAtTime(0.0001, t + mp.decaySec * 0.72);
-      osc.connect(bpB);
-      bpB.connect(bg);
-      bg.connect(dest);
-      osc.start(t);
-      osc.stop(t + mp.decaySec + 0.03);
-
-      // Noise snap
-      var ns = c.createBufferSource();
-      ns.buffer = ensureNoiseBuffer(c, 0.8);
-      var hp = c.createBiquadFilter();
-      hp.type = 'highpass';
-      hp.frequency.value = mp.snapFilterHz * 0.45;
-      var ng = c.createGain();
-      ng.gain.setValueAtTime(0.0001, t);
-      ng.gain.linearRampToValueAtTime(vel * mp.snapAmt * 0.7, t + 0.002);
-      ng.gain.exponentialRampToValueAtTime(0.0001, t + mp.decaySec);
-      ns.connect(hp);
-      hp.connect(ng);
-      ng.connect(dest);
-      ns.start(t);
-      ns.stop(t + mp.decaySec + 0.03);
+      var osc = c.createOscillator(); osc.type = 'triangle';
+      osc.frequency.setValueAtTime(mp.tuneHz * 1.45, t); osc.frequency.exponentialRampToValueAtTime(mp.tuneHz, t + 0.04);
+      var bpB = c.createBiquadFilter(); bpB.type = 'bandpass'; bpB.frequency.value = mp.tuneHz * 1.2; bpB.Q.value = mp.bodyRingQ * 0.35;
+      var bg = c.createGain(); bg.gain.setValueAtTime(0.0001, t); bg.gain.linearRampToValueAtTime(vel * mp.bodyAmt * 0.65, t + 0.002); bg.gain.exponentialRampToValueAtTime(0.0001, t + mp.decaySec * 0.72);
+      osc.connect(bpB); bpB.connect(bg); bg.connect(dest); osc.start(t); osc.stop(t + mp.decaySec + 0.03);
+      var ns = c.createBufferSource(); ns.buffer = ensureNoiseBuffer(c, 0.8);
+      var hp = c.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = mp.snapFilterHz * 0.45;
+      var ng = c.createGain(); ng.gain.setValueAtTime(0.0001, t); ng.gain.linearRampToValueAtTime(vel * mp.snapAmt * 0.7, t + 0.002); ng.gain.exponentialRampToValueAtTime(0.0001, t + mp.decaySec);
+      ns.connect(hp); hp.connect(ng); ng.connect(dest); ns.start(t); ns.stop(t + mp.decaySec + 0.03);
     }
-
     function synthToms(c, dest, t, vel, mp) {
-      var osc = c.createOscillator();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(mp.tuneHz * mp.sweepMult, t);
-      osc.frequency.exponentialRampToValueAtTime(Math.max(40, mp.tuneHz), t + 0.085);
-      var lp = c.createBiquadFilter();
-      lp.type = 'lowpass';
-      lp.frequency.value = mp.toneHz;
-      var sh = c.createWaveShaper();
-      sh.curve = makeSoftClipCurve(mp.punch * 0.55, 256);
-      var env = c.createGain();
-      env.gain.setValueAtTime(0.0001, t);
-      env.gain.linearRampToValueAtTime(vel * 0.85, t + 0.003);
-      env.gain.exponentialRampToValueAtTime(0.0001, t + mp.decaySec);
-      osc.connect(sh);
-      sh.connect(lp);
-      lp.connect(env);
-      env.connect(dest);
-      osc.start(t);
-      osc.stop(t + mp.decaySec + 0.04);
+      var osc = c.createOscillator(); osc.type = 'sine';
+      osc.frequency.setValueAtTime(mp.tuneHz * mp.sweepMult, t); osc.frequency.exponentialRampToValueAtTime(Math.max(40, mp.tuneHz), t + 0.085);
+      var lp = c.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = mp.toneHz;
+      var sh = c.createWaveShaper(); sh.curve = makeSoftClipCurve(mp.punch * 0.55, 256);
+      var env = c.createGain(); env.gain.setValueAtTime(0.0001, t); env.gain.linearRampToValueAtTime(vel * 0.85, t + 0.003); env.gain.exponentialRampToValueAtTime(0.0001, t + mp.decaySec);
+      osc.connect(sh); sh.connect(lp); lp.connect(env); env.connect(dest); osc.start(t); osc.stop(t + mp.decaySec + 0.04);
     }
-
     function synthFmDrum(c, dest, t, vel, mp) {
-      var car = c.createOscillator();
-      var mod = c.createOscillator();
-      var modG = c.createGain();
-      var env = c.createGain();
-
-      car.type = 'sine';
-      mod.type = 'sine';
-      car.frequency.setValueAtTime(mp.pitchHz, t);
-      mod.frequency.setValueAtTime(mp.pitchHz * mp.modRatio, t);
-
-      modG.gain.setValueAtTime(mp.modAmount, t);
-      modG.gain.exponentialRampToValueAtTime(0.5, t + mp.decaySec * 0.8);
-
-      env.gain.setValueAtTime(0.0001, t);
-      env.gain.linearRampToValueAtTime(vel * 0.72, t + 0.002);
-      env.gain.exponentialRampToValueAtTime(0.0001, t + mp.decaySec);
-
-      mod.connect(modG);
-      modG.connect(car.frequency);
-      car.connect(env);
-      env.connect(dest);
-
-      // Metallic noise blend for RIDE / CRASH / INDUSTRY modes
+      var car = c.createOscillator(), mod = c.createOscillator(), modG = c.createGain(), env = c.createGain();
+      car.type = 'sine'; mod.type = 'sine';
+      car.frequency.setValueAtTime(mp.pitchHz, t); mod.frequency.setValueAtTime(mp.pitchHz * mp.modRatio, t);
+      modG.gain.setValueAtTime(mp.modAmount, t); modG.gain.exponentialRampToValueAtTime(0.5, t + mp.decaySec * 0.8);
+      env.gain.setValueAtTime(0.0001, t); env.gain.linearRampToValueAtTime(vel * 0.72, t + 0.002); env.gain.exponentialRampToValueAtTime(0.0001, t + mp.decaySec);
+      mod.connect(modG); modG.connect(car.frequency); car.connect(env); env.connect(dest);
       if (mp.metalMix > 0.25) {
-        var ns = c.createBufferSource();
-        ns.buffer = ensureNoiseBuffer(c, Math.min(3, mp.decaySec + 0.2));
-        var hp = c.createBiquadFilter();
-        hp.type = 'highpass';
-        hp.frequency.value = lerp(3500, 7800, mp.metalMix);
-        var mg = c.createGain();
-        mg.gain.setValueAtTime(vel * mp.metalMix * 0.32, t);
-        mg.gain.exponentialRampToValueAtTime(0.0001, t + mp.decaySec);
-        ns.connect(hp);
-        hp.connect(mg);
-        mg.connect(dest);
-        ns.start(t);
-        ns.stop(t + mp.decaySec + 0.04);
+        var ns = c.createBufferSource(); ns.buffer = ensureNoiseBuffer(c, Math.min(3, mp.decaySec + 0.2));
+        var hp = c.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = lerp(3500, 7800, mp.metalMix);
+        var mg = c.createGain(); mg.gain.setValueAtTime(vel * mp.metalMix * 0.32, t); mg.gain.exponentialRampToValueAtTime(0.0001, t + mp.decaySec);
+        ns.connect(hp); hp.connect(mg); mg.connect(dest); ns.start(t); ns.stop(t + mp.decaySec + 0.04);
       }
-
-      car.start(t);
-      mod.start(t);
-      car.stop(t + mp.decaySec + 0.04);
-      mod.stop(t + mp.decaySec + 0.04);
+      car.start(t); mod.start(t); car.stop(t + mp.decaySec + 0.04); mod.stop(t + mp.decaySec + 0.04);
     }
-
     function synthHats(c, dest, t, vel, mp) {
       var mix = c.createGain();
-      var ratios = [1, 1.342, 1.613, 1.926];
-      for (var i = 0; i < ratios.length; i++) {
-        var o = c.createOscillator();
-        o.type = 'square';
-        o.frequency.value = mp.baseHz * ratios[i] * 0.25;
-        var og = c.createGain();
-        og.gain.value = (mp.metalAmt * 0.22) / ratios.length;
-        o.connect(og);
-        og.connect(mix);
-        o.start(t);
-        o.stop(t + mp.decaySec + 0.03);
-      }
-      var ns = c.createBufferSource();
-      ns.buffer = ensureNoiseBuffer(c, 1);
-      var ng = c.createGain();
-      ng.gain.value = 0.55;
-      ns.connect(ng);
-      ng.connect(mix);
-
-      var hp = c.createBiquadFilter();
-      hp.type = 'highpass';
-      hp.frequency.value = mp.crispHz * 0.65;
-      var bp = c.createBiquadFilter();
-      bp.type = 'bandpass';
-      bp.frequency.value = mp.crispHz;
-      bp.Q.value = mp.crispQ;
-      var env = c.createGain();
-      env.gain.setValueAtTime(0.0001, t);
-      env.gain.linearRampToValueAtTime(vel * 0.55, t + 0.0015);
-      env.gain.exponentialRampToValueAtTime(0.0001, t + mp.decaySec);
-
-      mix.connect(hp);
-      hp.connect(bp);
-      bp.connect(env);
-      env.connect(dest);
-      ns.start(t);
-      ns.stop(t + mp.decaySec + 0.03);
+      [1, 1.342, 1.613, 1.926].forEach(function (r) {
+        var o = c.createOscillator(); o.type = 'square'; o.frequency.value = mp.baseHz * r * 0.25;
+        var og = c.createGain(); og.gain.value = (mp.metalAmt * 0.22) / 4;
+        o.connect(og); og.connect(mix); o.start(t); o.stop(t + mp.decaySec + 0.03);
+      });
+      var ns = c.createBufferSource(); ns.buffer = ensureNoiseBuffer(c, 1);
+      var ng = c.createGain(); ng.gain.value = 0.55; ns.connect(ng); ng.connect(mix);
+      var hp = c.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = mp.crispHz * 0.65;
+      var bp = c.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = mp.crispHz; bp.Q.value = mp.crispQ;
+      var env = c.createGain(); env.gain.setValueAtTime(0.0001, t); env.gain.linearRampToValueAtTime(vel * 0.55, t + 0.0015); env.gain.exponentialRampToValueAtTime(0.0001, t + mp.decaySec);
+      mix.connect(hp); hp.connect(bp); bp.connect(env); env.connect(dest); ns.start(t); ns.stop(t + mp.decaySec + 0.03);
     }
-
     function synthClap(c, dest, t, vel, mp) {
-      var out = c.createGain();
-      out.connect(dest);
-
-      // Room send
+      var out = c.createGain(); out.connect(dest);
       if (mp.roomMix > 0.02 && roomConv) {
-        var rg = c.createGain();
-        rg.gain.value = mp.roomMix * 0.55;
-        out.connect(rg);
-        rg.connect(roomConv);
+        var rg = c.createGain(); rg.gain.value = mp.roomMix * 0.55; out.connect(rg); rg.connect(roomConv);
       }
-
       if (mp.morph < 0.34) {
-        // CLAP: 4-tap staggered noise burst
         for (var i = 0; i < 4; i++) {
-          var ot = t + i * mp.spreadSec;
-          var dlyTail = (i === 3) ? 0.14 + mp.roomDecay * 0.45 : 0.025;
-          var ns = c.createBufferSource();
-          ns.buffer = ensureNoiseBuffer(c, 1);
-          var bp = c.createBiquadFilter();
-          bp.type = 'bandpass';
-          bp.frequency.value = mp.tuneHz;
-          bp.Q.value = 1.6;
-          var eg = c.createGain();
-          eg.gain.setValueAtTime(0.0001, ot);
-          eg.gain.linearRampToValueAtTime(vel * (i === 3 ? 0.72 : 0.48), ot + 0.0015);
-          eg.gain.exponentialRampToValueAtTime(0.0001, ot + dlyTail);
-          ns.connect(bp);
-          bp.connect(eg);
-          eg.connect(out);
-          ns.start(ot);
-          ns.stop(ot + dlyTail + 0.02);
+          var ot = t + i * mp.spreadSec, tail = (i === 3) ? 0.14 + mp.roomDecay * 0.45 : 0.025;
+          var ns = c.createBufferSource(); ns.buffer = ensureNoiseBuffer(c, 1);
+          var bp = c.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = mp.tuneHz; bp.Q.value = 1.6;
+          var eg = c.createGain(); eg.gain.setValueAtTime(0.0001, ot); eg.gain.linearRampToValueAtTime(vel * (i === 3 ? 0.72 : 0.48), ot + 0.0015); eg.gain.exponentialRampToValueAtTime(0.0001, ot + tail);
+          ns.connect(bp); bp.connect(eg); eg.connect(out); ns.start(ot); ns.stop(ot + tail + 0.02);
         }
       } else if (mp.morph < 0.67) {
-        // RIM: woody twin resonant pulse
-        var o1 = c.createOscillator();
-        var o2 = c.createOscillator();
-        o1.type = 'triangle';
-        o2.type = 'square';
-        o1.frequency.setValueAtTime(mp.tuneHz * 0.42, t);
-        o2.frequency.setValueAtTime(mp.tuneHz * 1.18, t);
-        var rbp = c.createBiquadFilter();
-        rbp.type = 'bandpass';
-        rbp.frequency.value = mp.tuneHz;
-        rbp.Q.value = 4.5;
-        var rg2 = c.createGain();
-        rg2.gain.setValueAtTime(vel * 0.85, t);
-        rg2.gain.exponentialRampToValueAtTime(0.0001, t + 0.065);
-        o1.connect(rbp); o2.connect(rbp);
-        rbp.connect(rg2); rg2.connect(out);
-        o1.start(t); o2.start(t);
-        o1.stop(t + 0.08); o2.stop(t + 0.08);
+        var o1 = c.createOscillator(), o2 = c.createOscillator();
+        o1.type = 'triangle'; o2.type = 'square';
+        o1.frequency.setValueAtTime(mp.tuneHz * 0.42, t); o2.frequency.setValueAtTime(mp.tuneHz * 1.18, t);
+        var rbp = c.createBiquadFilter(); rbp.type = 'bandpass'; rbp.frequency.value = mp.tuneHz; rbp.Q.value = 4.5;
+        var rg2 = c.createGain(); rg2.gain.setValueAtTime(vel * 0.85, t); rg2.gain.exponentialRampToValueAtTime(0.0001, t + 0.065);
+        o1.connect(rbp); o2.connect(rbp); rbp.connect(rg2); rg2.connect(out);
+        o1.start(t); o2.start(t); o1.stop(t + 0.08); o2.stop(t + 0.08);
       } else {
-        // COWBELL: detuned twin square waves into resonant bandpass
-        var c1 = c.createOscillator();
-        var c2 = c.createOscillator();
-        c1.type = 'square'; c2.type = 'square';
-        var cbBase = clamp(mp.tuneHz * 0.42, 340, 900);
-        c1.frequency.value = cbBase;
-        c2.frequency.value = cbBase * 1.482;
-        var cbp = c.createBiquadFilter();
-        cbp.type = 'bandpass';
-        cbp.frequency.value = cbBase * 1.6;
-        cbp.Q.value = 2.8;
-        var cg = c.createGain();
-        cg.gain.setValueAtTime(vel * 0.65, t);
-        cg.gain.exponentialRampToValueAtTime(0.0001, t + 0.18 + mp.roomDecay * 0.4);
-        c1.connect(cbp); c2.connect(cbp);
-        cbp.connect(cg); cg.connect(out);
-        c1.start(t); c2.start(t);
-        c1.stop(t + 0.65); c2.stop(t + 0.65);
+        var c1 = c.createOscillator(), c2 = c.createOscillator(); c1.type = 'square'; c2.type = 'square';
+        var cb = clamp(mp.tuneHz * 0.42, 340, 900);
+        c1.frequency.value = cb; c2.frequency.value = cb * 1.482;
+        var cbp = c.createBiquadFilter(); cbp.type = 'bandpass'; cbp.frequency.value = cb * 1.6; cbp.Q.value = 2.8;
+        var cg = c.createGain(); cg.gain.setValueAtTime(vel * 0.65, t); cg.gain.exponentialRampToValueAtTime(0.0001, t + 0.18 + mp.roomDecay * 0.4);
+        c1.connect(cbp); c2.connect(cbp); cbp.connect(cg); cg.connect(out);
+        c1.start(t); c2.start(t); c1.stop(t + 0.65); c2.stop(t + 0.65);
       }
     }
 
@@ -16379,9 +16013,10 @@ W.__V481={ENG:ENG,SPEC:SPEC,BR:BR,err:'',note:note,noteEnd:noteEnd,kill:killAll,
       var mapped = mapMacros(id, effective);
       state.hitCount++;
       state.lastHit = { id: id, vel: vel, effective: effective, mapped: mapped };
+      if (!isAudible(id)) return mapped;
       var c = getCtx();
-      if (!c) return mapped; // pure mapping testable without AudioContext
-      var dest = getOut(c);
+      if (!c) return mapped;
+      var dest = getStrip(c, id);
       var t = Math.max(c.currentTime, typeof when === 'number' ? when : c.currentTime);
       var v = clamp(vel === undefined ? 0.85 : vel, 0.05, 1.0);
       if (id === 'kick') synthKick(c, dest, t, v, mapped);
@@ -16390,19 +16025,17 @@ W.__V481={ENG:ENG,SPEC:SPEC,BR:BR,err:'',note:note,noteEnd:noteEnd,kill:killAll,
       else if (id === 'fmDrum') synthFmDrum(c, dest, t, v, mapped);
       else if (id === 'hats') synthHats(c, dest, t, v, mapped);
       else if (id === 'clap') synthClap(c, dest, t, v, mapped);
+      // Feed gated reverb when active
+      if (AbuPerfFX.getState().amounts.gatedReverb > 0.001) AbuPerfFX.triggerGate(t);
       return mapped;
     }
 
     var NOTE_MAP = { 36: 'kick', 38: 'snare', 45: 'toms', 49: 'fmDrum', 42: 'hats', 39: 'clap' };
-
     var api = {
       name: 'AbuSixMachines',
       defs: MACHINE_DEFS,
       fmRatios: FM_MOD_RATIOS,
-      init: function (params) {
-        if (params) api.update(params);
-        return api;
-      },
+      init: function (params) { if (params) api.update(params); return api; },
       update: function (params) {
         if (!params || typeof params !== 'object') return;
         if (typeof params.level === 'number') {
@@ -16413,11 +16046,12 @@ W.__V481={ENG:ENG,SPEC:SPEC,BR:BR,err:'',note:note,noteEnd:noteEnd,kill:killAll,
           Object.keys(params.macros).forEach(function (id) {
             if (!baseMacros[id]) return;
             ['k1', 'k2', 'k3', 'k4'].forEach(function (k) {
-              if (typeof params.macros[id][k] === 'number') {
-                baseMacros[id][k] = clamp(params.macros[id][k], 0, 1);
-              }
+              if (typeof params.macros[id][k] === 'number') baseMacros[id][k] = clamp(params.macros[id][k], 0, 1);
             });
           });
+        }
+        if (params.mixer) {
+          Object.keys(params.mixer).forEach(function (id) { if (mixer[id]) api.setMixer(id, params.mixer[id]); });
         }
       },
       noteOn: function (note, vel, when) {
@@ -16426,22 +16060,37 @@ W.__V481={ENG:ENG,SPEC:SPEC,BR:BR,err:'',note:note,noteEnd:noteEnd,kill:killAll,
       },
       noteOff: function () {},
       dispose: function () {
-        if (outGain) { try { outGain.disconnect(); } catch (e) {} }
-        if (roomConv) { try { roomConv.disconnect(); } catch (e) {} }
-        outGain = null;
-        roomConv = null;
+        if (outGain) try { outGain.disconnect(); } catch (e) {}
+        if (roomConv) try { roomConv.disconnect(); } catch (e) {}
+        outGain = null; roomConv = null; strips = {};
       },
       setMacro: function (id, key, val) {
         if (!baseMacros[id] || ['k1', 'k2', 'k3', 'k4'].indexOf(key) === -1) return;
         baseMacros[id][key] = clamp(+val || 0, 0, 1);
       },
-      getMacros: function (id) {
-        return baseMacros[id] ? Object.assign({}, baseMacros[id]) : null;
-      },
+      getMacros: function (id) { return baseMacros[id] ? Object.assign({}, baseMacros[id]) : null; },
       getAllMacros: function () {
         var copy = {};
         Object.keys(baseMacros).forEach(function (id) { copy[id] = Object.assign({}, baseMacros[id]); });
         return copy;
+      },
+      setMixer: function (id, patch) {
+        var mx = mixer[id];
+        if (!mx || !patch) return;
+        if (typeof patch.level === 'number') mx.level = clamp(patch.level, 0, 1.5);
+        if (typeof patch.pan === 'number') mx.pan = clamp(patch.pan, -1, 1);
+        if (typeof patch.drive === 'number') mx.drive = clamp(patch.drive, 0, 1);
+        if (typeof patch.mute === 'boolean') mx.mute = patch.mute;
+        if (typeof patch.solo === 'boolean') mx.solo = patch.solo;
+        Object.keys(mixer).forEach(applyStrip);
+      },
+      getMixer: function (id) { return mixer[id] ? Object.assign({}, mixer[id]) : null; },
+      randomizeSweetspot: function (id) {
+        if (!baseMacros[id]) return null;
+        ['k1', 'k2', 'k3', 'k4'].forEach(function (k) {
+          baseMacros[id][k] = +(0.18 + Math.random() * 0.66).toFixed(2);
+        });
+        return api.getMacros(id);
       },
       mapMacros: mapMacros,
       trigger: triggerMachine,
@@ -16454,50 +16103,29 @@ W.__V481={ENG:ENG,SPEC:SPEC,BR:BR,err:'',note:note,noteEnd:noteEnd,kill:killAll,
   /* ═══════════════════════════════════════════════════════════════════════
      MODULE 4: AbuLadderZDF — 4-Pole 24 dB/oct Zero-Delay-Feedback Ladder
      (inspired by PROBLEM 6 concepts)
-     - Implemented as an AudioWorkletProcessor ('abu-ladder-zdf')
-     - Saturating tanh input & stage nonlinearity
-     - Self-oscillation starting around resonance ~115 / 127
-     - Progressive bass loss partially compensated
      ═══════════════════════════════════════════════════════════════════════ */
   function createLadderCore(sampleRate) {
     var sr = Math.max(8000, sampleRate || 44100);
     var s1 = 0, s2 = 0, s3 = 0, s4 = 0;
-
     function reset() { s1 = s2 = s3 = s4 = 0; }
-
     function processSample(x, cutoffHz, res127, drive, bassComp) {
       var fc = cutoffHz < 20 ? 20 : (cutoffHz > sr * 0.45 ? sr * 0.45 : cutoffHz);
       var g = Math.tan(Math.PI * fc / sr);
       if (g > 1.5) g = 1.5;
-
-      // Map MIDI 0..127 -> feedback k:
-      // res=0 -> k=0, res=100 -> k~3.35, res=115 -> k~4.02 (onset of self-oscillation), res=127 -> k~4.85
       var r = res127 < 0 ? 0 : (res127 > 127 ? 127 : res127);
       var k = r <= 115 ? (r / 115) * 4.02 : 4.02 + ((r - 115) / 12) * 0.83;
-
-      // Partial passband bass compensation (preserves authentic low-end drop without vanishing)
       var comp = (bassComp === undefined ? 0.42 : bassComp);
       var inputScaled = x * (1 + k * comp * 0.30) * (1 + (drive || 0.15) * 2.0);
-
-      var G = g / (1 + g);
-      var G2 = G * G;
-      var G3 = G2 * G;
-      var G4 = G3 * G;
+      var G = g / (1 + g), G2 = G * G, G3 = G2 * G, G4 = G3 * G;
       var S = G3 * s1 + G2 * s2 + G * s3 + s4;
-
-      // Zero-delay-feedback solution with input tanh saturation
       var u = Math.tanh((inputScaled - k * S) / (1 + k * G4));
-
-      // 4 cascaded TPT one-pole integrators
       var v1 = (u - s1) * G; var y1 = v1 + s1; s1 = y1 + v1;
       var v2 = (y1 - s2) * G; var y2 = v2 + s2; s2 = y2 + v2;
       var v3 = (y2 - s3) * G; var y3 = v3 + s3; s3 = y3 + v3;
       var v4 = (y3 - s4) * G; var y4 = v4 + s4; s4 = y4 + v4;
-
       if (!isFinite(y4)) { reset(); return 0; }
       return y4;
     }
-
     return { processSample: processSample, reset: reset };
   }
 
@@ -16511,19 +16139,12 @@ W.__V481={ENG:ENG,SPEC:SPEC,BR:BR,err:'',note:note,noteEnd:noteEnd,kill:killAll,
     '      { name: "bassComp", defaultValue: 0.42, minValue: 0, maxValue: 1, automationRate: "k-rate" }',
     '    ];',
     '  }',
-    '  constructor() {',
-    '    super();',
-    '    this.st = [ [0,0,0,0], [0,0,0,0] ];',
-    '  }',
+    '  constructor() { super(); this.st = [ [0,0,0,0], [0,0,0,0] ]; }',
     '  process(inputs, outputs, parameters) {',
-    '    const inp = inputs[0];',
-    '    const out = outputs[0];',
+    '    const inp = inputs[0], out = outputs[0];',
     '    if (!out || !out.length) return true;',
-    '    const cutArr = parameters.cutoff;',
-    '    const resArr = parameters.resonance;',
-    '    const drive = parameters.drive[0];',
-    '    const comp = parameters.bassComp[0];',
-    '    const sr = sampleRate;',
+    '    const cutArr = parameters.cutoff, resArr = parameters.resonance;',
+    '    const drive = parameters.drive[0], comp = parameters.bassComp[0], sr = sampleRate;',
     '    for (let ch = 0; ch < out.length; ch++) {',
     '      const oCh = out[ch];',
     '      const iCh = (inp && inp[ch]) ? inp[ch] : (inp && inp[0] ? inp[0] : null);',
@@ -16537,8 +16158,7 @@ W.__V481={ENG:ENG,SPEC:SPEC,BR:BR,err:'',note:note,noteEnd:noteEnd,kill:killAll,
     '        if (r < 0) r = 0; else if (r > 127) r = 127;',
     '        const k = r <= 115 ? (r / 115) * 4.02 : 4.02 + ((r - 115) / 12) * 0.83;',
     '        const inS = x * (1 + k * comp * 0.30) * (1 + drive * 2.0);',
-    '        const G = g / (1 + g);',
-    '        const G2 = G * G, G3 = G2 * G, G4 = G3 * G;',
+    '        const G = g / (1 + g), G2 = G * G, G3 = G2 * G, G4 = G3 * G;',
     '        const S = G3 * s[0] + G2 * s[1] + G * s[2] + s[3];',
     '        const u = Math.tanh((inS - k * S) / (1 + k * G4));',
     '        const v1 = (u - s[0]) * G; const y1 = v1 + s[0]; s[0] = y1 + v1;',
@@ -16555,81 +16175,42 @@ W.__V481={ENG:ENG,SPEC:SPEC,BR:BR,err:'',note:note,noteEnd:noteEnd,kill:killAll,
   ].join('\n');
 
   var AbuLadderZDF = (function () {
-    var state = {
-      enabled: false,
-      cutoff: 1800,
-      resonance: 24,  // 0..127 scale (self-osc starts ~115)
-      drive: 0.2,
-      bassComp: 0.42,
-      status: 'idle'
-    };
-    var node = null;
-    var wrap = null;
-    var hooked = false;
-    var loading = false;
+    var state = { enabled: false, cutoff: 1800, resonance: 24, drive: 0.2, bassComp: 0.42, status: 'idle' };
+    var node = null, wrap = null, hooked = false, loading = false, onStatus = null;
+    function setStatus(s) { state.status = s; if (typeof onStatus === 'function') try { onStatus(s); } catch (e) {} }
 
     async function loadAndAttach() {
-      var c = getCtx();
-      var trNode = getTr();
-      var dryNode = getDryB();
-      if (!c || !trNode || !dryNode || hooked || loading) return false;
-      if (!c.audioWorklet || typeof AudioWorkletNode === 'undefined') {
-        state.status = 'unsupported';
-        return false;
-      }
-      loading = true;
+      var c = getCtx(), gDry = W.ABU_GDRY, pre = W.ABU_PRE;
+      if (!c || !gDry || !pre || hooked || loading) return false;
+      if (!c.audioWorklet || typeof AudioWorkletNode === 'undefined') { setStatus('unsupported'); return false; }
+      loading = true; setStatus('loading');
       try {
         var blob = new Blob([LADDER_WORKLET_SRC], { type: 'application/javascript' });
         var url = URL.createObjectURL(blob);
         try { await c.audioWorklet.addModule(url); } finally { URL.revokeObjectURL(url); }
-        node = new AudioWorkletNode(c, 'abu-ladder-zdf', {
-          numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [2]
-        });
-        var inG = c.createGain();
-        var dryG = c.createGain();
-        var wetG = c.createGain();
-        var outG = c.createGain();
+        node = new AudioWorkletNode(c, 'abu-ladder-zdf', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [2] });
+        var inG = c.createGain(), dryG = c.createGain(), wetG = c.createGain(), outG = c.createGain();
         dryG.gain.value = state.enabled ? 0 : 1;
         wetG.gain.value = state.enabled ? 1 : 0;
-
-        // Splice after AbuSidechain if already spliced, else between tr and dryB
-        // Cleanest safe approach: wrap ABU_GDRY -> ABU_PRE or tr -> dryB via dryB disconnection
-        dryNode.disconnect();
-        dryNode.connect(inG);
+        // Splice cleanly between ABU_GDRY and ABU_PRE (never touches dl/conv/chG sends or v27spat!)
+        gDry.disconnect(pre);
+        gDry.connect(inG);
         inG.connect(dryG); dryG.connect(outG);
         inG.connect(node); node.connect(wetG); wetG.connect(outG);
-        var mst = (typeof master !== 'undefined' && master) ? master : null;
-        if (mst) {
-          outG.connect(mst);
-          // Reconnect parallel fx sends that originally read from dryB
-          ['dl', 'conv', 'chG'].forEach(function (nm) {
-            try {
-              var target = (nm === 'dl' && typeof dl !== 'undefined') ? dl
-                : (nm === 'conv' && typeof conv !== 'undefined') ? conv
-                : (nm === 'chG' && typeof chG !== 'undefined') ? chG : null;
-              if (target) outG.connect(target);
-            } catch (e) {}
-          });
-        } else {
-          outG.connect(c.destination);
-        }
+        outG.connect(pre);
         wrap = { inG: inG, dryG: dryG, wetG: wetG, outG: outG };
         hooked = true;
-        state.status = 'ready';
+        setStatus('ready');
         applyParams();
         return true;
       } catch (e) {
-        state.status = 'error: ' + (e && e.message || e);
+        setStatus('error: ' + (e && e.message || e));
         return false;
-      } finally {
-        loading = false;
-      }
+      } finally { loading = false; }
     }
-
     function applyParams() {
       if (!node || !wrap) return;
-      var c = node.context;
-      var now = c.currentTime;
+      var now = node.context.currentTime;
       wrap.dryG.gain.setTargetAtTime(state.enabled ? 0 : 1, now, 0.02);
       wrap.wetG.gain.setTargetAtTime(state.enabled ? 1 : 0, now, 0.02);
       node.parameters.get('cutoff').setTargetAtTime(state.cutoff, now, 0.015);
@@ -16643,11 +16224,7 @@ W.__V481={ENG:ENG,SPEC:SPEC,BR:BR,err:'',note:note,noteEnd:noteEnd,kill:killAll,
       workletName: 'abu-ladder-zdf',
       workletSource: LADDER_WORKLET_SRC,
       createCore: createLadderCore,
-      init: function (params) {
-        if (params) api.update(params);
-        if (state.enabled) loadAndAttach();
-        return api;
-      },
+      init: function (params) { if (params) api.update(params); if (state.enabled) loadAndAttach(); return api; },
       update: function (params) {
         if (!params || typeof params !== 'object') return;
         if (typeof params.enabled === 'boolean') state.enabled = params.enabled;
@@ -16663,24 +16240,14 @@ W.__V481={ENG:ENG,SPEC:SPEC,BR:BR,err:'',note:note,noteEnd:noteEnd,kill:killAll,
       dispose: function () {
         if (wrap && hooked) {
           try {
-            var dryNode = getDryB();
-            var mst = (typeof master !== 'undefined' && master) ? master : null;
-            if (dryNode && mst) {
-              dryNode.disconnect(wrap.inG);
-              wrap.outG.disconnect();
-              dryNode.connect(mst);
-              if (typeof dl !== 'undefined' && dl) dryNode.connect(dl);
-              if (typeof conv !== 'undefined' && conv) dryNode.connect(conv);
-              if (typeof chG !== 'undefined' && chG) dryNode.connect(chG);
-            }
+            var gDry = W.ABU_GDRY, pre = W.ABU_PRE;
+            if (gDry && pre) { gDry.disconnect(wrap.inG); wrap.outG.disconnect(pre); gDry.connect(pre); }
           } catch (e) {}
         }
-        hooked = false;
-        node = null;
-        wrap = null;
-        state.status = 'idle';
+        hooked = false; node = null; wrap = null; setStatus('idle');
       },
       attach: loadAndAttach,
+      setStatusCallback: function (fn) { onStatus = fn; },
       getState: function () { return Object.assign({}, state, { hooked: hooked }); }
     };
     safeRegister('AbuLadderZDF', api);
@@ -16688,13 +16255,8 @@ W.__V481={ENG:ENG,SPEC:SPEC,BR:BR,err:'',note:note,noteEnd:noteEnd,kill:killAll,
   })();
 
   /* ═══════════════════════════════════════════════════════════════════════
-     MODULE 5: AbuVoiceChar — Deterministic Per-Voice Offset Matrix
-     (inspired by PROBLEM 6 concepts)
-     8 voices × 8 parameters: tuning, drift, cutoff, resonance, envTime, level, pulseWidth, shape
-     - Deterministic (NOT random)
-     - Every column averages EXACTLY 0.0
-     - Balanced across rows so no voice is extreme on every axis
-     - VINTAGE (0 = straight, 1 = maximum) scales all offsets together
+     MODULE 5: AbuVoiceChar — Deterministic 8×8 Per-Voice Offset Matrix
+     (inspired by PROBLEM 6 concepts; exact 0 column means; VINTAGE scaler)
      ═══════════════════════════════════════════════════════════════════════ */
   var VC_COLS = ['tuning', 'drift', 'cutoff', 'resonance', 'envTime', 'level', 'pulseWidth', 'shape'];
   var VC_MATRIX = [
@@ -16707,24 +16269,13 @@ W.__V481={ENG:ENG,SPEC:SPEC,BR:BR,err:'',note:note,noteEnd:noteEnd,kill:killAll,
     [  0.35,  0.50,  0.10,  0.20, -0.55, -0.60,  0.45,  0.45 ],
     [ -0.20, -0.65, -0.45, -0.45,  0.50, -0.10, -0.05, -0.45 ]
   ];
-  // Scale factors at vintage = 1.0
   var VC_SCALES = {
-    tuning: 14,       // +/- cents
-    drift: 0.35,      // slow drift depth
-    cutoff: 0.14,     // multiplicative ratio (+/-14%)
-    resonance: 1.6,   // +/- Q
-    envTime: 0.18,    // multiplicative ratio (+/-18%)
-    level: 0.08,      // +/- gain factor
-    pulseWidth: 0.12, // +/- PW offset
-    shape: 0.14       // +/- fenv / harmonic balance
+    tuning: 14, drift: 0.35, cutoff: 0.14, resonance: 1.6,
+    envTime: 0.18, level: 0.08, pulseWidth: 0.12, shape: 0.14
   };
 
   var AbuVoiceChar = (function () {
-    var state = {
-      vintage: 0.0, // 0 = straight, 1 = max
-      voiceCounter: 0,
-      lastVoiceIdx: 0
-    };
+    var state = { vintage: 0.0, voiceCounter: 0, lastVoiceIdx: 0 };
     var savedStack = [];
 
     function getVoiceOffsets(voiceIndex, vintageOverride) {
@@ -16732,13 +16283,9 @@ W.__V481={ENG:ENG,SPEC:SPEC,BR:BR,err:'',note:note,noteEnd:noteEnd,kill:killAll,
       var idx = ((voiceIndex % VC_MATRIX.length) + VC_MATRIX.length) % VC_MATRIX.length;
       var row = VC_MATRIX[idx];
       var out = { voiceIndex: idx, vintage: v };
-      for (var i = 0; i < VC_COLS.length; i++) {
-        var col = VC_COLS[i];
-        out[col] = (row[i] * VC_SCALES[col] * v) || 0;
-      }
+      for (var i = 0; i < VC_COLS.length; i++) out[VC_COLS[i]] = (row[i] * VC_SCALES[VC_COLS[i]] * v) || 0;
       return out;
     }
-
     function beforeNoteOn(ctxObj) {
       if (state.vintage <= 0.0001) return;
       var p = getP();
@@ -16746,18 +16293,13 @@ W.__V481={ENG:ENG,SPEC:SPEC,BR:BR,err:'',note:note,noteEnd:noteEnd,kill:killAll,
       var idx = state.voiceCounter++ % VC_MATRIX.length;
       state.lastVoiceIdx = idx;
       var off = getVoiceOffsets(idx, state.vintage);
-
-      // Snapshot original P fields (restored synchronously in afterNoteOn!)
-      var snap = {
+      savedStack.push({
         det: p.det, cut: p.cut, res: p.res,
         a: p.a, d: p.d, r: p.r, fa: p.fa, fd: p.fd, fr: p.fr,
         l1p: p.l1p, fenv: p.fenv, mix2: p.mix2,
         vv: (W.V27 && typeof W.V27.vv === 'number') ? W.V27.vv : null,
         pw: W.__V485_PW
-      };
-      savedStack.push(snap);
-
-      // Apply deterministic per-voice offsets
+      });
       ctxObj.args[1] = (ctxObj.args[1] || 0) + off.tuning;
       p.det = (p.det || 0) + off.tuning * 0.35;
       p.cut = clamp((p.cut || 1800) * (1 + off.cutoff), 60, 18000);
@@ -16773,16 +16315,13 @@ W.__V481={ENG:ENG,SPEC:SPEC,BR:BR,err:'',note:note,noteEnd:noteEnd,kill:killAll,
       p.fenv = clamp((p.fenv || 0) * (1 + off.shape), 0, 12000);
       p.mix2 = clamp((p.mix2 || 0.5) + off.shape * 0.5, 0, 1);
       W.__V485_PW = clamp(0.5 + off.pulseWidth, 0.05, 0.95);
-      if (snap.vv !== null && W.V27) {
-        W.V27.vv = clamp(snap.vv * (1 + off.level), 0.1, 2.0);
+      if (savedStack[savedStack.length - 1].vv !== null && W.V27) {
+        W.V27.vv = clamp(savedStack[savedStack.length - 1].vv * (1 + off.level), 0.1, 2.0);
       }
     }
-
     function afterNoteOn() {
-      var snap = savedStack.pop();
-      if (!snap) return;
-      var p = getP();
-      if (!p) return;
+      var snap = savedStack.pop(), p = getP();
+      if (!snap || !p) return;
       p.det = snap.det; p.cut = snap.cut; p.res = snap.res;
       p.a = snap.a; p.d = snap.d; p.r = snap.r;
       p.fa = snap.fa; p.fd = snap.fd; p.fr = snap.fr;
@@ -16796,22 +16335,11 @@ W.__V481={ENG:ENG,SPEC:SPEC,BR:BR,err:'',note:note,noteEnd:noteEnd,kill:killAll,
       columns: VC_COLS.slice(),
       matrix: VC_MATRIX,
       scales: VC_SCALES,
-      init: function (params) {
-        if (params) api.update(params);
-        return api;
-      },
-      update: function (params) {
-        if (!params || typeof params !== 'object') return;
-        if (typeof params.vintage === 'number') state.vintage = clamp(params.vintage, 0, 1);
-      },
-      noteOn: function (note, vel) {
-        return getVoiceOffsets(state.voiceCounter++, state.vintage);
-      },
+      init: function (params) { if (params) api.update(params); return api; },
+      update: function (params) { if (params && typeof params.vintage === 'number') state.vintage = clamp(params.vintage, 0, 1); },
+      noteOn: function () { return getVoiceOffsets(state.voiceCounter++, state.vintage); },
       noteOff: function () {},
-      dispose: function () {
-        savedStack.length = 0;
-        state.vintage = 0;
-      },
+      dispose: function () { savedStack.length = 0; state.vintage = 0; },
       getVoiceOffsets: getVoiceOffsets,
       beforeNoteOn: beforeNoteOn,
       afterNoteOn: afterNoteOn,
@@ -16831,95 +16359,98 @@ W.__V481={ENG:ENG,SPEC:SPEC,BR:BR,err:'',note:note,noteEnd:noteEnd,kill:killAll,
   })();
 
   /* ═══════════════════════════════════════════════════════════════════════
-     MODULE 6: AbuPLockSeq — 6-Track × 16-Step Sequencer with Parameter Locks
-     (inspired by SIX MACHINES concepts)
-     Exact step format: { active: boolean, accent: boolean, locks: { k1, k2, k3, k4 } }
-     Synchronized to existing AbuHooks 'step' event (zero competing timers).
+     MODULE 6: AbuPLockSeq — 6-Track × 16/32-Step P-Lock Sequencer
+     (inspired by SIX MACHINES concepts: active, accent, locks{k1..k4}, cond, retrig)
      ═══════════════════════════════════════════════════════════════════════ */
   var AbuPLockSeq = (function () {
     var TRACK_IDS = ['kick', 'snare', 'toms', 'fmDrum', 'hats', 'clap'];
-    var STEPS = 16;
+    var MAX_STEPS = 32;
+    var CONDS = ['100%', '75%', '50%', '25%', '1:2', '2:2'];
 
-    function makeEmptyStep() {
-      return { active: false, accent: false, locks: {} };
-    }
-
+    function makeEmptyStep() { return { active: false, accent: false, locks: {}, cond: '100%', retrig: 1 }; }
     var grid = {};
-    TRACK_IDS.forEach(function (id) {
-      grid[id] = Array.from({ length: STEPS }, makeEmptyStep);
-    });
-    // Default tasteful starter groove (only plays when enabled == true)
-    [0, 4, 8, 12].forEach(function (s) { grid.kick[s].active = true; });
+    TRACK_IDS.forEach(function (id) { grid[id] = Array.from({ length: MAX_STEPS }, makeEmptyStep); });
+
+    // Starter groove (only plays when enabled)
+    [0, 4, 8, 12, 16, 20, 24, 28].forEach(function (s) { grid.kick[s].active = true; });
     grid.kick[4].locks = { k2: 0.72 };
-    [4, 12].forEach(function (s) { grid.snare[s].active = true; });
-    [2, 6, 10, 14].forEach(function (s) { grid.hats[s].active = true; });
+    grid.kick[28].locks = { k1: 0.65, k3: 0.25 };
+    [4, 12, 20, 28].forEach(function (s) { grid.snare[s].active = true; });
+    [2, 6, 10, 14, 18, 22, 26, 30].forEach(function (s) { grid.hats[s].active = true; });
     grid.hats[14].locks = { k2: 0.72, k1: 0.75 };
-    grid.clap[12].active = true;
-    grid.fmDrum[10].active = true;
-    grid.fmDrum[10].locks = { k2: 0.55, k3: 0.8 };
+    grid.hats[30].retrig = 2;
+    grid.clap[12].active = true; grid.clap[28].active = true;
+    grid.fmDrum[10].active = true; grid.fmDrum[10].locks = { k2: 0.55, k3: 0.8 };
+    grid.fmDrum[26].active = true; grid.fmDrum[26].cond = '1:2';
 
-    var state = {
-      enabled: false,
-      currentStep: -1,
-      selectedTrack: 'kick',
-      selectedStep: 0
-    };
+    var state = { enabled: false, length: 16, page: 0, cycleCount: 0, currentStep: -1, lastAbs: -1, selectedTrack: 'kick', selectedStep: 0, onUiStep: null };
 
-    function validateStep(trackId, idx) {
-      return grid[trackId] && grid[trackId][idx & 15];
+    function evalCondition(cond, cycle) {
+      if (!cond || cond === '100%') return true;
+      if (cond === '1:2') return (cycle % 2) === 0;
+      if (cond === '2:2') return (cycle % 2) === 1;
+      if (cond === '75%') return Math.random() < 0.75;
+      if (cond === '50%') return Math.random() < 0.5;
+      if (cond === '25%') return Math.random() < 0.25;
+      return true;
     }
-
+    function getStepRef(trackId, idx) {
+      return grid[trackId] && grid[trackId][((idx % MAX_STEPS) + MAX_STEPS) % MAX_STEPS];
+    }
     function onStep(s, when) {
-      var idx = s & 15;
+      var prevMod = state.lastAbs % state.length;
+      if (state.lastAbs >= 0 && (s & 15) === 0 && state.length === 16) state.cycleCount++;
+      else if (state.length === 32 && prevMod === 31) state.cycleCount++;
+      state.lastAbs = (state.lastAbs + 1) % state.length;
+      var idx = state.length === 32 ? state.lastAbs : (s & 15);
       state.currentStep = idx;
       if (!state.enabled) return;
+
+      var p = getP();
+      var stepSec = (60 / clamp((p && p.bpm) ? p.bpm : 96, 40, 240)) / 4;
       TRACK_IDS.forEach(function (id) {
         var st = grid[id][idx];
-        if (st && st.active) {
-          var vel = st.accent ? 1.0 : 0.76;
-          // Passes step.locks strictly for THIS hit only (never mutates base macros)
-          AbuSixMachines.trigger(id, vel, when, st.locks);
-          if (id === 'kick' && AbuSidechain.getState().enabled) {
-            AbuSidechain.trigger(when);
-          }
+        if (!st || !st.active) return;
+        if (!evalCondition(st.cond, state.cycleCount)) return;
+        var vel = st.accent ? 1.0 : 0.76;
+        var reps = clamp(st.retrig || 1, 1, 4);
+        for (var r = 0; r < reps; r++) {
+          var t = (typeof when === 'number' ? when : 0) + (r * (stepSec / reps));
+          AbuSixMachines.trigger(id, r === 0 ? vel : vel * 0.82, t, st.locks);
         }
+        if (id === 'kick' && AbuSidechain.getState().enabled) AbuSidechain.trigger(when);
       });
-      if (typeof state.onUiStep === 'function') {
-        try { state.onUiStep(idx); } catch (e) {}
-      }
+      if (typeof state.onUiStep === 'function') try { state.onUiStep(idx); } catch (e) {}
     }
 
     var api = {
       name: 'AbuPLockSeq',
       tracks: TRACK_IDS.slice(),
-      stepCount: STEPS,
-      init: function (params) {
-        if (params) api.update(params);
-        return api;
-      },
+      conditions: CONDS.slice(),
+      maxSteps: MAX_STEPS,
+      init: function (params) { if (params) api.update(params); return api; },
       update: function (params) {
         if (!params || typeof params !== 'object') return;
         if (typeof params.enabled === 'boolean') state.enabled = params.enabled;
+        if (params.length === 16 || params.length === 32) { state.length = params.length; state.lastAbs = -1; }
+        if (params.page === 0 || params.page === 1) state.page = params.page;
         if (params.selectedTrack && grid[params.selectedTrack]) state.selectedTrack = params.selectedTrack;
-        if (typeof params.selectedStep === 'number') state.selectedStep = clamp(Math.round(params.selectedStep), 0, STEPS - 1);
+        if (typeof params.selectedStep === 'number') state.selectedStep = clamp(Math.round(params.selectedStep), 0, MAX_STEPS - 1);
       },
-      noteOn: function (note, vel, when) {
-        if (typeof note === 'number') onStep(note, when);
-      },
+      noteOn: function (note, vel, when) { if (typeof note === 'number') onStep(note, when); },
       noteOff: function () {},
-      dispose: function () {
-        state.enabled = false;
-        state.currentStep = -1;
-      },
+      dispose: function () { state.enabled = false; state.currentStep = -1; state.lastAbs = -1; },
       getStep: function (trackId, idx) {
-        var st = validateStep(trackId, idx);
-        return st ? { active: st.active, accent: st.accent, locks: Object.assign({}, st.locks) } : null;
+        var st = getStepRef(trackId, idx);
+        return st ? { active: st.active, accent: st.accent, locks: Object.assign({}, st.locks), cond: st.cond || '100%', retrig: st.retrig || 1 } : null;
       },
       setStep: function (trackId, idx, patch) {
-        var st = validateStep(trackId, idx);
+        var st = getStepRef(trackId, idx);
         if (!st || !patch) return;
         if (typeof patch.active === 'boolean') st.active = patch.active;
         if (typeof patch.accent === 'boolean') st.accent = patch.accent;
+        if (CONDS.indexOf(patch.cond) >= 0) st.cond = patch.cond;
+        if (typeof patch.retrig === 'number') st.retrig = clamp(Math.round(patch.retrig), 1, 4);
         if (patch.locks && typeof patch.locks === 'object') {
           st.locks = {};
           ['k1', 'k2', 'k3', 'k4'].forEach(function (k) {
@@ -16928,23 +16459,29 @@ W.__V481={ENG:ENG,SPEC:SPEC,BR:BR,err:'',note:note,noteEnd:noteEnd,kill:killAll,
         }
       },
       toggleStep: function (trackId, idx) {
-        var st = validateStep(trackId, idx);
+        var st = getStepRef(trackId, idx);
         if (!st) return false;
         st.active = !st.active;
         return st.active;
       },
       setLock: function (trackId, idx, key, val) {
-        var st = validateStep(trackId, idx);
+        var st = getStepRef(trackId, idx);
         if (!st || ['k1', 'k2', 'k3', 'k4'].indexOf(key) === -1) return;
-        if (val === null || val === undefined || Number.isNaN(+val)) {
-          delete st.locks[key];
-        } else {
-          st.locks[key] = clamp(+val, 0, 1);
-        }
+        if (val === null || val === undefined || Number.isNaN(+val)) delete st.locks[key];
+        else st.locks[key] = clamp(+val, 0, 1);
       },
-      clearLocks: function (trackId, idx) {
-        var st = validateStep(trackId, idx);
-        if (st) st.locks = {};
+      clearLocks: function (trackId, idx) { var st = getStepRef(trackId, idx); if (st) st.locks = {}; },
+      clearTrack: function (trackId) {
+        if (!grid[trackId]) return;
+        grid[trackId] = Array.from({ length: MAX_STEPS }, makeEmptyStep);
+      },
+      copyPage1To2: function () {
+        TRACK_IDS.forEach(function (id) {
+          for (var i = 0; i < 16; i++) {
+            var s = grid[id][i];
+            grid[id][i + 16] = { active: s.active, accent: s.accent, locks: Object.assign({}, s.locks), cond: s.cond, retrig: s.retrig };
+          }
+        });
       },
       onStep: onStep,
       setUiStepCallback: function (fn) { state.onUiStep = fn; },
@@ -16979,8 +16516,7 @@ W.__V481={ENG:ENG,SPEC:SPEC,BR:BR,err:'',note:note,noteEnd:noteEnd,kill:killAll,
     formatNote: function (mf) {
       var oct = Math.floor(mf / 12) - 1;
       var semi = ((mf % 12) + 12) % 12;
-      var bi = Math.floor(semi);
-      var frac = semi - bi;
+      var bi = Math.floor(semi), frac = semi - bi;
       if (Math.abs(frac - 0.5) < 0.05) {
         var ni = (bi + 1) % 12;
         return { w: NAMES_W[ni] + '½♭' + oct, ar: NAMES_AR[ni] + ' نص', quarter: true };
@@ -16988,17 +16524,13 @@ W.__V481={ENG:ENG,SPEC:SPEC,BR:BR,err:'',note:note,noteEnd:noteEnd,kill:killAll,
       return { w: NAMES_W[bi] + oct, ar: NAMES_AR[bi], quarter: false };
     },
     injectNonDestructive: function () {
-      var sc = getSC();
-      var sel = D.getElementById('scale');
-      var sn = D.getElementById('snSc');
+      var sc = getSC(), sel = D.getElementById('scale'), sn = D.getElementById('snSc');
       if (!sc || !sel || D.getElementById('v485grokgrp')) return false;
-      // Only add variants whose cent table does NOT collide with existing SC entries!
       var variantName = 'سيكاه (Grok · 550¢)';
       var variantCents = [0, 150, 350, 550, 700, 850, 1050];
       if (!sc[variantName]) sc[variantName] = variantCents;
       var g = D.createElement('optgroup');
-      g.id = 'v485grokgrp';
-      g.label = 'مقامات (مرجع Grok)';
+      g.id = 'v485grokgrp'; g.label = 'مقامات (مرجع Grok)';
       g.appendChild(new Option(variantName, variantName));
       sel.appendChild(g);
       if (sn) sn.appendChild(new Option('ثبّت على: ' + variantName, variantName));
@@ -17008,44 +16540,37 @@ W.__V481={ENG:ENG,SPEC:SPEC,BR:BR,err:'',note:note,noteEnd:noteEnd,kill:killAll,
   safeRegister('AbuGrokModes', AbuGrokModes);
 
   /* ═══════════════════════════════════════════════════════════════════════
-     ORCHESTRATION: Hook cleanly into existing AbuHooks without touching init()
+     ORCHESTRATION: Hooks cleanly into AbuHooks without touching init()
      ═══════════════════════════════════════════════════════════════════════ */
   function installHooks() {
     if (!W.AbuHooks || typeof W.AbuHooks.add !== 'function') return false;
     var H = W.AbuHooks.H || {};
     if (!H.step) H.step = [];
-
-    W.AbuHooks.add('noteOn', 'v485_voice_char', 50, {
+    W.AbuHooks.add('noteOn', 'v486_voice_char', 50, {
       pre: function (c) { AbuVoiceChar.beforeNoteOn(c); },
       post: function () { AbuVoiceChar.afterNoteOn(); }
     });
-    W.AbuHooks.add('noteOn', 'v485_perf_fx', 55, {
+    W.AbuHooks.add('noteOn', 'v486_perf_fx', 55, {
       pre: function (c) { AbuPerfFX.noteOn(c.args && c.args[1], 1); }
     });
-    W.AbuHooks.add('step', 'v485_sidechain_plock', 15, {
+    W.AbuHooks.add('step', 'v486_sidechain_plock', 15, {
       pre: function (c) {
-        var s = c.args && c.args[0];
-        var when = c.args && c.args[1];
+        var s = c.args && c.args[0], when = c.args && c.args[1];
         AbuSidechain.onStep(s, when);
         AbuPLockSeq.onStep(s, when);
       }
     });
-    // Also attach lazily to audio nodes once user initializes audio via init()
     var iv = setInterval(function () {
-      var c = getCtx();
-      if (!c) return;
+      if (!getCtx()) return;
       AbuPerfFX.attachIfReady();
       AbuSidechain.attachIfReady();
-      if (AbuPerfFX.getState().hooked && AbuSidechain.getState().hooked) {
-        clearInterval(iv);
-      }
+      if (AbuPerfFX.getState().hooked && AbuSidechain.getState().hooked) clearInterval(iv);
     }, 600);
     return true;
   }
 
   /* ═══════════════════════════════════════════════════════════════════════
-     LIGHTWEIGHT UI PANELS (inserted into existing #p-fx, #p-beat, #p-play)
-     Uses existing CSS variables (--card, --line) so themes remain unified.
+     UI PANELS (#p-play badge, #p-fx rack, #p-beat Six Machines + 16/32 P-Lock)
      ═══════════════════════════════════════════════════════════════════════ */
   function el(tag, attrs, text) {
     var e = D.createElement(tag);
@@ -17058,78 +16583,127 @@ W.__V481={ENG:ENG,SPEC:SPEC,BR:BR,err:'',note:note,noteEnd:noteEnd,kill:killAll,
     return e;
   }
 
+  function buildPlayScaleBadge() {
+    var host = D.getElementById('p-play'), sel = D.getElementById('scale');
+    if (!host || !sel || D.getElementById('v486_scale_info')) return;
+    var bar = el('div', {
+      id: 'v486_scale_info',
+      style: 'margin:6px 0;padding:6px 10px;border:1px solid var(--line,#333);border-radius:10px;font-size:11px;display:flex;flex-wrap:wrap;gap:6px;align-items:center;opacity:.9'
+    });
+    function render() {
+      var sc = getSC(), name = sel.value, deg = sc && sc[name];
+      if (!deg) { bar.textContent = '🎹 ' + name + ' · Chromatic (12 demi-tons)'; return; }
+      var qCount = deg.filter(function (c) { return Math.abs((c % 100) - 50) < 12; }).length;
+      var rootVal = (typeof root !== 'undefined' ? root : 0);
+      var labels = deg.slice(0, 7).map(function (c) {
+        var f = AbuGrokModes.formatNote(60 + rootVal + c / 100);
+        return f.ar + (f.quarter ? '·½♭' : '');
+      }).join(' — ');
+      bar.textContent = '🎼 ' + name + ' (' + qCount + ' ربع-تون) · ' + labels;
+    }
+    sel.addEventListener('change', render);
+    var rSel = D.getElementById('root');
+    if (rSel) rSel.addEventListener('change', render);
+    host.appendChild(bar);
+    render();
+  }
+
   function buildFxPanel() {
     var host = D.getElementById('p-fx');
-    if (!host || D.getElementById('v485_fx_box')) return;
+    if (!host || D.getElementById('v486_fx_box')) return;
 
     var box = el('details', {
-      id: 'v485_fx_box',
+      id: 'v486_fx_box',
       style: 'margin:10px 0;padding:10px;border:1px solid var(--line,#444);border-radius:14px;background:var(--card,rgba(255,255,255,.04))'
     });
-    box.appendChild(el('summary', { style: 'cursor:pointer;font-weight:700' }, '⚡ Performance FX · Sidechain · Ladder ZDF · Voice Character'));
+    box.appendChild(el('summary', { style: 'cursor:pointer;font-weight:700' }, '⚡ donelab studio 1.0 · Performance FX · Sidechain · Ladder ZDF · Voice Character'));
 
-    // 1) Performance FX grid
-    var fxHdr = el('div', { style: 'margin:10px 0 6px;font-size:12px;opacity:.8' }, 'STRANGER FX — 8 effets master (0 = bypass total)');
-    box.appendChild(fxHdr);
+    // 1) Performance FX
+    var fxHead = el('div', { style: 'display:flex;justify-content:space-between;align-items:center;margin:10px 0 6px;font-size:12px;gap:8px;flex-wrap:wrap' });
+    var fxBadge = el('span', { style: 'opacity:.85' }, 'STRANGER FX — Bypass neutre (0%)');
+    var fxReset = el('button', { type: 'button', style: 'font-size:11px;padding:4px 8px' }, 'Reset FX');
+    fxReset.onclick = function () { AbuPerfFX.resetAll(); };
+    fxHead.appendChild(fxBadge); fxHead.appendChild(fxReset);
+    box.appendChild(fxHead);
+
+    var fxCtrls = {};
     var fxGrid = el('div', { style: 'display:grid;grid-template-columns:repeat(auto-fill,minmax(125px,1fr));gap:8px' });
     PERF_FX_KEYS.forEach(function (key) {
       var cell = el('div', { style: 'padding:6px;border:1px solid var(--line,#333);border-radius:10px;display:flex;flex-direction:column;gap:4px' });
       var btn = el('button', { type: 'button', style: 'font-size:11px;padding:6px;border-radius:8px;cursor:pointer' }, PERF_FX_LABELS[key]);
       var rng = el('input', { type: 'range', min: '0', max: '1', step: '0.01', value: '0', style: 'width:100%' });
-      btn.addEventListener('click', function () {
-        var on = !AbuPerfFX.getState().active[key];
-        AbuPerfFX.trigger(key, on);
-        rng.value = String(AbuPerfFX.getState().amounts[key] || 0);
-        btn.classList.toggle('on', on);
-      });
-      rng.addEventListener('input', function () {
-        var v = parseFloat(rng.value);
-        AbuPerfFX.setAmount(key, v);
-        btn.classList.toggle('on', v > 0.001);
-      });
-      cell.appendChild(btn);
-      cell.appendChild(rng);
-      fxGrid.appendChild(cell);
+      btn.onclick = function () { AbuPerfFX.trigger(key, !AbuPerfFX.getState().active[key]); };
+      rng.oninput = function () { AbuPerfFX.setAmount(key, parseFloat(rng.value)); };
+      cell.appendChild(btn); cell.appendChild(rng); fxGrid.appendChild(cell);
+      fxCtrls[key] = { btn: btn, rng: rng };
     });
     box.appendChild(fxGrid);
+    AbuPerfFX.setUiCallback(function (st) {
+      fxBadge.textContent = st.bypassed ? 'STRANGER FX — Bypass neutre (0%)' : 'STRANGER FX — ACTIF';
+      PERF_FX_KEYS.forEach(function (k) {
+        fxCtrls[k].btn.classList.toggle('on', !!st.active[k]);
+        fxCtrls[k].rng.value = String(st.amounts[k] || 0);
+      });
+    });
+
+    // FX timing sub-row
+    var fxSub = el('div', { style: 'margin-top:8px;display:flex;flex-wrap:wrap;gap:10px;align-items:center;font-size:11px;opacity:.9' });
+    var tsSel = el('select'); [[120, 'Tape 120ms'], [200, 'Tape 200ms'], [400, 'Tape 400ms']].forEach(function (it) { tsSel.appendChild(new Option(it[1], it[0])); }); tsSel.value = '200';
+    tsSel.onchange = function () { AbuPerfFX.update({ tapeStopMs: parseInt(tsSel.value, 10) }); };
+    var rsSel = el('select'); [[1, 'Riser 1 Bar'], [2, 'Riser 2 Bars']].forEach(function (it) { rsSel.appendChild(new Option(it[1], it[0])); });
+    rsSel.onchange = function () { AbuPerfFX.update({ riserBars: parseInt(rsSel.value, 10) }); };
+    var grRng = el('input', { type: 'range', min: '60', max: '600', step: '10', value: '220', style: 'width:80px' });
+    var grLbl = el('span', null, 'Gate 220ms');
+    grRng.oninput = function () { var v = parseInt(grRng.value, 10); grLbl.textContent = 'Gate ' + v + 'ms'; AbuPerfFX.update({ gatedDecayMs: v }); };
+    fxSub.appendChild(tsSel); fxSub.appendChild(rsSel); fxSub.appendChild(grLbl); fxSub.appendChild(grRng);
+    box.appendChild(fxSub);
 
     // 2) Sidechain row
     var scRow = el('div', { style: 'margin-top:12px;padding-top:10px;border-top:1px solid var(--line,#333);display:flex;flex-wrap:wrap;gap:8px;align-items:center;font-size:12px' });
     var scBtn = el('button', { type: 'button' }, 'Sidechain OFF');
-    var scRatio = el('select');
-    ['1/4', '1/8', '1/2'].forEach(function (r) { scRatio.appendChild(new Option(r, r)); });
+    var scDot = el('span', { style: 'width:10px;height:10px;border-radius:50%;background:#444;display:inline-block;transition:background .08s' });
+    var scRatio = el('select'); ['1/4', '1/8', '1/2'].forEach(function (r) { scRatio.appendChild(new Option(r, r)); });
     var scSrc = el('select');
-    [['both', 'MIDI 36 + Interne'], ['internal', 'Kick interne'], ['midi', 'MIDI ch.10 note 36'], ['clock', 'Horloge tempo']].forEach(function (it) {
-      scSrc.appendChild(new Option(it[1], it[0]));
-    });
-    var scDepth = el('input', { type: 'range', min: '0', max: '1', step: '0.01', value: '0.72', style: 'width:90px' });
+    [['both', 'MIDI 36 + Interne'], ['internal', 'Kick interne'], ['midi', 'MIDI ch.10 note 36'], ['clock', 'Horloge tempo']].forEach(function (it) { scSrc.appendChild(new Option(it[1], it[0])); });
+    var scDepth = el('input', { type: 'range', min: '0', max: '1', step: '0.01', value: '0.72', style: 'width:80px' });
+    var scAtk = el('input', { type: 'range', min: '1', max: '50', step: '1', value: '5', style: 'width:60px' });
+    var scRel = el('input', { type: 'range', min: '30', max: '600', step: '5', value: '150', style: 'width:70px' });
     var scTrig = el('button', { type: 'button' }, 'Duck!');
     scBtn.onclick = function () {
-      var next = !AbuSidechain.getState().enabled;
-      AbuSidechain.update({ enabled: next });
-      scBtn.textContent = next ? 'Sidechain ON' : 'Sidechain OFF';
-      scBtn.classList.toggle('on', next);
+      var n = !AbuSidechain.getState().enabled; AbuSidechain.update({ enabled: n });
+      scBtn.textContent = n ? 'Sidechain ON' : 'Sidechain OFF'; scBtn.classList.toggle('on', n);
     };
     scRatio.onchange = function () { AbuSidechain.update({ ratio: scRatio.value }); };
     scSrc.onchange = function () { AbuSidechain.update({ source: scSrc.value }); };
     scDepth.oninput = function () { AbuSidechain.update({ depth: parseFloat(scDepth.value) }); };
+    scAtk.oninput = function () { AbuSidechain.update({ attackMs: parseFloat(scAtk.value) }); };
+    scRel.oninput = function () { AbuSidechain.update({ releaseMs: parseFloat(scRel.value) }); };
     scTrig.onclick = function () { AbuSidechain.trigger(); };
-    scRow.appendChild(el('b', null, 'Sidechain (5ms/150ms)'));
-    scRow.appendChild(scBtn); scRow.appendChild(scRatio); scRow.appendChild(scSrc); scRow.appendChild(scDepth); scRow.appendChild(scTrig);
+    AbuSidechain.setPulseCallback(function () {
+      scDot.style.background = '#00e5ff';
+      setTimeout(function () { scDot.style.background = '#444'; }, 120);
+    });
+    scRow.appendChild(el('b', null, 'Sidechain')); scRow.appendChild(scDot); scRow.appendChild(scBtn);
+    scRow.appendChild(scRatio); scRow.appendChild(scSrc);
+    scRow.appendChild(el('span', null, 'Depth')); scRow.appendChild(scDepth);
+    scRow.appendChild(el('span', null, 'A')); scRow.appendChild(scAtk);
+    scRow.appendChild(el('span', null, 'R')); scRow.appendChild(scRel);
+    scRow.appendChild(scTrig);
     box.appendChild(scRow);
 
-    // 3) Ladder Filter ZDF row
+    // 3) Ladder Filter ZDF
     var ldRow = el('div', { style: 'margin-top:12px;padding-top:10px;border-top:1px solid var(--line,#333);display:flex;flex-wrap:wrap;gap:8px;align-items:center;font-size:12px' });
     var ldBtn = el('button', { type: 'button' }, 'Ladder ZDF OFF');
-    var ldCut = el('input', { type: 'range', min: '40', max: '16000', step: '10', value: '1800', style: 'width:100px' });
-    var ldRes = el('input', { type: 'range', min: '0', max: '127', step: '1', value: '24', style: 'width:100px' });
+    var ldSt = el('span', { style: 'font-size:10px;opacity:.75' }, '[idle]');
+    var ldCut = el('input', { type: 'range', min: '40', max: '16000', step: '10', value: '1800', style: 'width:90px' });
+    var ldRes = el('input', { type: 'range', min: '0', max: '127', step: '1', value: '24', style: 'width:90px' });
     var ldResVal = el('span', null, '24/127');
-    var ldComp = el('input', { type: 'range', min: '0', max: '1', step: '0.01', value: '0.42', style: 'width:80px' });
+    var ldDrv = el('input', { type: 'range', min: '0', max: '1', step: '0.01', value: '0.2', style: 'width:65px' });
+    var ldComp = el('input', { type: 'range', min: '0', max: '1', step: '0.01', value: '0.42', style: 'width:65px' });
+    AbuLadderZDF.setStatusCallback(function (s) { ldSt.textContent = '[' + s + ']'; });
     ldBtn.onclick = function () {
-      var next = !AbuLadderZDF.getState().enabled;
-      AbuLadderZDF.update({ enabled: next });
-      ldBtn.textContent = next ? 'Ladder ZDF ON' : 'Ladder ZDF OFF';
-      ldBtn.classList.toggle('on', next);
+      var n = !AbuLadderZDF.getState().enabled; AbuLadderZDF.update({ enabled: n });
+      ldBtn.textContent = n ? 'Ladder ZDF ON' : 'Ladder ZDF OFF'; ldBtn.classList.toggle('on', n);
     };
     ldCut.oninput = function () { AbuLadderZDF.update({ cutoff: parseFloat(ldCut.value) }); };
     ldRes.oninput = function () {
@@ -17137,26 +16711,39 @@ W.__V481={ENG:ENG,SPEC:SPEC,BR:BR,err:'',note:note,noteEnd:noteEnd,kill:killAll,
       ldResVal.textContent = v + '/127' + (v >= 115 ? ' (AUTO-OSC)' : '');
       AbuLadderZDF.update({ resonance: v });
     };
+    ldDrv.oninput = function () { AbuLadderZDF.update({ drive: parseFloat(ldDrv.value) }); };
     ldComp.oninput = function () { AbuLadderZDF.update({ bassComp: parseFloat(ldComp.value) }); };
-    ldRow.appendChild(el('b', null, 'Ladder ZDF 24dB'));
-    ldRow.appendChild(ldBtn);
+    ldRow.appendChild(el('b', null, 'Ladder ZDF 24dB')); ldRow.appendChild(ldBtn); ldRow.appendChild(ldSt);
     ldRow.appendChild(el('span', null, 'Cut')); ldRow.appendChild(ldCut);
     ldRow.appendChild(el('span', null, 'Res')); ldRow.appendChild(ldRes); ldRow.appendChild(ldResVal);
+    ldRow.appendChild(el('span', null, 'Drive')); ldRow.appendChild(ldDrv);
     ldRow.appendChild(el('span', null, 'Comp')); ldRow.appendChild(ldComp);
     box.appendChild(ldRow);
 
-    // 4) Voice Character row
+    // 4) Voice Character + 8×8 Matrix Inspector
     var vcRow = el('div', { style: 'margin-top:12px;padding-top:10px;border-top:1px solid var(--line,#333);display:flex;flex-wrap:wrap;gap:8px;align-items:center;font-size:12px' });
-    var vcRng = el('input', { type: 'range', min: '0', max: '1', step: '0.01', value: '0', style: 'width:140px' });
+    var vcRng = el('input', { type: 'range', min: '0', max: '1', step: '0.01', value: '0', style: 'width:130px' });
     var vcVal = el('span', null, '0% (straight)');
+    var vcDet = el('details', { style: 'width:100%;font-size:10px' });
+    vcDet.appendChild(el('summary', { style: 'cursor:pointer;opacity:.8' }, 'Voir matrice 8 voix × 8 paramètres'));
+    var vcPre = el('pre', { style: 'margin:4px 0 0;overflow-x:auto;font-family:monospace;line-height:1.35' });
+    vcDet.appendChild(vcPre);
+    function renderVcTable() {
+      var lines = ['V | ' + VC_COLS.map(function (c) { return c.slice(0, 5).padStart(6); }).join(' ')];
+      for (var i = 0; i < 8; i++) {
+        var o = AbuVoiceChar.getVoiceOffsets(i);
+        lines.push((i + 1) + ' | ' + VC_COLS.map(function (c) { return (o[c] >= 0 ? '+' : '') + o[c].toFixed(2).padStart(5); }).join(' '));
+      }
+      vcPre.textContent = lines.join('\n');
+    }
     vcRng.oninput = function () {
       var v = parseFloat(vcRng.value);
       AbuVoiceChar.update({ vintage: v });
       vcVal.textContent = Math.round(v * 100) + '%' + (v < 0.01 ? ' (straight)' : '');
+      renderVcTable();
     };
-    vcRow.appendChild(el('b', null, 'Voice Character · VINTAGE'));
-    vcRow.appendChild(vcRng);
-    vcRow.appendChild(vcVal);
+    vcRow.appendChild(el('b', null, 'Voice Character · VINTAGE')); vcRow.appendChild(vcRng); vcRow.appendChild(vcVal); vcRow.appendChild(vcDet);
+    renderVcTable();
     box.appendChild(vcRow);
 
     host.appendChild(box);
@@ -17164,62 +16751,86 @@ W.__V481={ENG:ENG,SPEC:SPEC,BR:BR,err:'',note:note,noteEnd:noteEnd,kill:killAll,
 
   function buildBeatPanel() {
     var host = D.getElementById('p-beat');
-    if (!host || D.getElementById('v485_drum_box')) return;
+    if (!host || D.getElementById('v486_drum_box')) return;
 
     var box = el('details', {
-      id: 'v485_drum_box',
+      id: 'v486_drum_box',
       style: 'margin:10px 0;padding:10px;border:1px solid var(--line,#444);border-radius:14px;background:var(--card,rgba(255,255,255,.04))'
     });
-    box.appendChild(el('summary', { style: 'cursor:pointer;font-weight:700' }, '🥁 Six Machines + Séquenceur Parameter Locks'));
+    box.appendChild(el('summary', { style: 'cursor:pointer;font-weight:700' }, '🥁 Six Machines + Séquenceur Parameter Locks (16/32 pas)'));
 
-    var selTrack = 'kick';
-    var selStep = 0;
-
+    var selTrack = 'kick', selStep = 0;
     var topRow = el('div', { style: 'display:flex;flex-wrap:wrap;gap:6px;margin:8px 0;align-items:center' });
     var seqToggle = el('button', { type: 'button' }, 'P-Lock Seq OFF');
     seqToggle.onclick = function () {
-      var next = !AbuPLockSeq.getState().enabled;
-      AbuPLockSeq.update({ enabled: next });
-      seqToggle.textContent = next ? 'P-Lock Seq ON' : 'P-Lock Seq OFF';
-      seqToggle.classList.toggle('on', next);
+      var n = !AbuPLockSeq.getState().enabled; AbuPLockSeq.update({ enabled: n });
+      seqToggle.textContent = n ? 'P-Lock Seq ON' : 'P-Lock Seq OFF'; seqToggle.classList.toggle('on', n);
     };
-    topRow.appendChild(seqToggle);
+    var lenBtn = el('button', { type: 'button', style: 'font-size:11px' }, '16 pas');
+    var pageBtn = el('button', { type: 'button', style: 'font-size:11px' }, 'Page 1-16');
+    var copyBtn = el('button', { type: 'button', style: 'font-size:11px' }, 'Copier 1→2');
+    var clrTrkBtn = el('button', { type: 'button', style: 'font-size:11px' }, 'Vider piste');
+    var rndBtn = el('button', { type: 'button', style: 'font-size:11px' }, '🎲 Sweetspot');
+    topRow.appendChild(seqToggle); topRow.appendChild(lenBtn); topRow.appendChild(pageBtn); topRow.appendChild(copyBtn); topRow.appendChild(clrTrkBtn); topRow.appendChild(rndBtn);
 
+    var tabRow = el('div', { style: 'display:flex;flex-wrap:wrap;gap:5px;margin:6px 0' });
     var mBtns = {};
     var macroArea = el('div', { style: 'display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;margin:8px 0' });
+    var mixRow = el('div', { style: 'display:flex;flex-wrap:wrap;gap:8px;align-items:center;font-size:11px;margin:6px 0;padding:6px;border:1px solid var(--line,#333);border-radius:8px' });
     var stepArea = el('div', { style: 'display:grid;grid-template-columns:repeat(16,minmax(22px,1fr));gap:3px;margin:8px 0' });
     var lockArea = el('div', { style: 'display:flex;flex-wrap:wrap;gap:8px;align-items:center;font-size:11px;padding-top:6px;border-top:1px solid var(--line,#333)' });
+
+    function macroReadout(id, mp, idx) {
+      if (id === 'kick') return [mp.tuneZone + ' ' + Math.round(mp.tuneHz) + 'Hz', mp.bendZone, mp.decayZone + ' ' + Math.round(mp.decaySec * 1000) + 'ms', mp.skinZone][idx];
+      if (id === 'snare') return [Math.round(mp.tuneHz) + 'Hz', Math.round(mp.bodyAmt * 100) + '%', Math.round(mp.snapAmt * 100) + '%', Math.round(mp.decaySec * 1000) + 'ms'][idx];
+      if (id === 'toms') return [Math.round(mp.tuneHz) + 'Hz', 'x' + mp.sweepMult.toFixed(1), Math.round(mp.decaySec * 1000) + 'ms', Math.round(mp.punch * 100) + '%'][idx];
+      if (id === 'fmDrum') return [Math.round(mp.pitchHz) + 'Hz', mp.modLabel + ' (' + mp.modRatio + ')', Math.round(mp.modAmount) + 'Hz', Math.round(mp.decaySec * 1000) + 'ms'][idx];
+      if (id === 'hats') return [Math.round(mp.baseHz) + 'Hz', Math.round(mp.decaySec * 1000) + 'ms', Math.round(mp.metalAmt * 100) + '%', Math.round(mp.crispHz) + 'Hz'][idx];
+      return [Math.round(mp.tuneHz) + 'Hz', Math.round(mp.spreadSec * 1000) + 'ms', Math.round(mp.roomMix * 100) + '%', mp.morphZone][idx];
+    }
 
     function renderMacros() {
       macroArea.innerHTML = '';
       var def = MACHINE_DEFS.find(function (d) { return d.id === selTrack; });
-      var vals = AbuSixMachines.getMacros(selTrack);
-      var mapped = mapMacros(selTrack, vals);
+      var vals = AbuSixMachines.getMacros(selTrack), mp = mapMacros(selTrack, vals);
       ['k1', 'k2', 'k3', 'k4'].forEach(function (k, idx) {
         var card = el('div', { style: 'padding:6px;border:1px solid var(--line,#333);border-radius:8px;font-size:11px' });
-        var zone = '';
-        if (selTrack === 'kick') zone = [mapped.tuneZone, mapped.bendZone, mapped.decayZone, mapped.skinZone][idx];
-        else if (selTrack === 'fmDrum' && idx === 1) zone = mapped.modLabel;
-        else if (selTrack === 'clap' && idx === 3) zone = mapped.morphZone;
-        var lbl = el('div', null, 'K' + (idx + 1) + ' ' + def.macros[idx] + (zone ? ' · ' + zone : ''));
+        var lbl = el('div', null, 'K' + (idx + 1) + ' ' + def.macros[idx] + ' · ' + macroReadout(selTrack, mp, idx));
         var rng = el('input', { type: 'range', min: '0', max: '1', step: '0.01', value: String(vals[k]), style: 'width:100%' });
         rng.oninput = function () {
           AbuSixMachines.setMacro(selTrack, k, parseFloat(rng.value));
-          var mp = mapMacros(selTrack, AbuSixMachines.getMacros(selTrack));
-          var z = '';
-          if (selTrack === 'kick') z = [mp.tuneZone, mp.bendZone, mp.decayZone, mp.skinZone][idx];
-          else if (selTrack === 'fmDrum' && idx === 1) z = mp.modLabel;
-          else if (selTrack === 'clap' && idx === 3) z = mp.morphZone;
-          lbl.textContent = 'K' + (idx + 1) + ' ' + def.macros[idx] + (z ? ' · ' + z : '');
+          var mp2 = mapMacros(selTrack, AbuSixMachines.getMacros(selTrack));
+          lbl.textContent = 'K' + (idx + 1) + ' ' + def.macros[idx] + ' · ' + macroReadout(selTrack, mp2, idx);
         };
-        card.appendChild(lbl);
-        card.appendChild(rng);
-        macroArea.appendChild(card);
+        card.appendChild(lbl); card.appendChild(rng); macroArea.appendChild(card);
       });
+    }
+
+    function renderMixer() {
+      mixRow.innerHTML = '';
+      var mx = AbuSixMachines.getMixer(selTrack);
+      mixRow.appendChild(el('b', null, selTrack.toUpperCase() + ' Mix'));
+      var lv = el('input', { type: 'range', min: '0', max: '1.5', step: '0.01', value: String(mx.level), style: 'width:75px' });
+      lv.oninput = function () { AbuSixMachines.setMixer(selTrack, { level: parseFloat(lv.value) }); };
+      var pn = el('input', { type: 'range', min: '-1', max: '1', step: '0.01', value: String(mx.pan), style: 'width:65px' });
+      pn.oninput = function () { AbuSixMachines.setMixer(selTrack, { pan: parseFloat(pn.value) }); };
+      var dr = el('input', { type: 'range', min: '0', max: '1', step: '0.01', value: String(mx.drive), style: 'width:65px' });
+      dr.oninput = function () { AbuSixMachines.setMixer(selTrack, { drive: parseFloat(dr.value) }); };
+      var mb = el('button', { type: 'button', style: 'font-size:10px' }, mx.mute ? 'Muted' : 'Mute');
+      mb.classList.toggle('on', mx.mute);
+      mb.onclick = function () { AbuSixMachines.setMixer(selTrack, { mute: !AbuSixMachines.getMixer(selTrack).mute }); renderMixer(); };
+      var sb = el('button', { type: 'button', style: 'font-size:10px' }, mx.solo ? 'SOLO' : 'Solo');
+      sb.classList.toggle('on', mx.solo);
+      sb.onclick = function () { AbuSixMachines.setMixer(selTrack, { solo: !AbuSixMachines.getMixer(selTrack).solo }); renderMixer(); };
+      mixRow.appendChild(el('span', null, 'Vol')); mixRow.appendChild(lv);
+      mixRow.appendChild(el('span', null, 'Pan')); mixRow.appendChild(pn);
+      mixRow.appendChild(el('span', null, 'Drive')); mixRow.appendChild(dr);
+      mixRow.appendChild(mb); mixRow.appendChild(sb);
     }
 
     function renderSteps(playIdx) {
       stepArea.innerHTML = '';
+      var offset = AbuPLockSeq.getState().page * 16;
       for (var i = 0; i < 16; i++) {
         (function (stepIdx) {
           var st = AbuPLockSeq.getStep(selTrack, stepIdx);
@@ -17230,49 +16841,62 @@ W.__V481={ENG:ENG,SPEC:SPEC,BR:BR,err:'',note:note,noteEnd:noteEnd,kill:killAll,
               (stepIdx === selStep ? '#ffae42' : 'var(--line,#444)') + ';background:' +
               (st.active ? (hasLock ? '#d96b27' : '#2e8b57') : 'transparent') +
               (playIdx === stepIdx ? ';outline:2px solid #fff' : '')
-          }, String(stepIdx + 1) + (hasLock ? '•' : ''));
+          }, String(stepIdx + 1) + (hasLock ? '•' : (st.retrig > 1 ? '×' : '')));
           btn.onclick = function () {
             if (selStep === stepIdx) AbuPLockSeq.toggleStep(selTrack, stepIdx);
             selStep = stepIdx;
-            renderSteps(playIdx);
-            renderLockEditor();
+            renderSteps(playIdx); renderLockEditor();
           };
           stepArea.appendChild(btn);
-        })(i);
+        })(offset + i);
       }
     }
 
     function renderLockEditor() {
       lockArea.innerHTML = '';
-      var st = AbuPLockSeq.getStep(selTrack, selStep);
-      var base = AbuSixMachines.getMacros(selTrack);
+      var st = AbuPLockSeq.getStep(selTrack, selStep), base = AbuSixMachines.getMacros(selTrack);
       lockArea.appendChild(el('b', null, selTrack.toUpperCase() + ' · Pas ' + (selStep + 1)));
-      var accBtn = el('button', { type: 'button', style: 'font-size:11px' }, st.accent ? 'Accent ON' : 'Accent OFF');
-      accBtn.onclick = function () {
-        AbuPLockSeq.setStep(selTrack, selStep, { accent: !st.accent });
-        renderLockEditor();
-      };
-      lockArea.appendChild(accBtn);
+      var accBtn = el('button', { type: 'button', style: 'font-size:10px' }, st.accent ? 'Accent ON' : 'Accent OFF');
+      accBtn.onclick = function () { AbuPLockSeq.setStep(selTrack, selStep, { accent: !st.accent }); renderLockEditor(); };
+      var condSel = el('select', { style: 'font-size:10px' });
+      AbuPLockSeq.conditions.forEach(function (c) { condSel.appendChild(new Option('Cond ' + c, c)); });
+      condSel.value = st.cond || '100%';
+      condSel.onchange = function () { AbuPLockSeq.setStep(selTrack, selStep, { cond: condSel.value }); };
+      var rtSel = el('select', { style: 'font-size:10px' });
+      [1, 2, 3, 4].forEach(function (r) { rtSel.appendChild(new Option('Retrig ' + r + '×', r)); });
+      rtSel.value = String(st.retrig || 1);
+      rtSel.onchange = function () { AbuPLockSeq.setStep(selTrack, selStep, { retrig: parseInt(rtSel.value, 10) }); renderSteps(AbuPLockSeq.getState().currentStep); };
+      lockArea.appendChild(accBtn); lockArea.appendChild(condSel); lockArea.appendChild(rtSel);
       ['k1', 'k2', 'k3', 'k4'].forEach(function (k) {
         var locked = typeof st.locks[k] === 'number';
         var wrap = el('label', { style: 'display:flex;align-items:center;gap:3px' });
-        var rng = el('input', { type: 'range', min: '0', max: '1', step: '0.01', value: String(locked ? st.locks[k] : base[k]), style: 'width:58px' });
-        rng.oninput = function () {
-          AbuPLockSeq.setLock(selTrack, selStep, k, parseFloat(rng.value));
-          renderSteps(AbuPLockSeq.getState().currentStep);
-        };
+        var rng = el('input', { type: 'range', min: '0', max: '1', step: '0.01', value: String(locked ? st.locks[k] : base[k]), style: 'width:54px' });
+        rng.oninput = function () { AbuPLockSeq.setLock(selTrack, selStep, k, parseFloat(rng.value)); renderSteps(AbuPLockSeq.getState().currentStep); };
         wrap.appendChild(el('span', null, k.toUpperCase() + (locked ? '*' : '')));
-        wrap.appendChild(rng);
-        lockArea.appendChild(wrap);
+        wrap.appendChild(rng); lockArea.appendChild(wrap);
       });
-      var clr = el('button', { type: 'button', style: 'font-size:11px' }, 'Reset Locks');
-      clr.onclick = function () {
-        AbuPLockSeq.clearLocks(selTrack, selStep);
-        renderSteps(AbuPLockSeq.getState().currentStep);
-        renderLockEditor();
-      };
+      var clr = el('button', { type: 'button', style: 'font-size:10px' }, 'Reset Locks');
+      clr.onclick = function () { AbuPLockSeq.clearLocks(selTrack, selStep); renderSteps(AbuPLockSeq.getState().currentStep); renderLockEditor(); };
       lockArea.appendChild(clr);
     }
+
+    lenBtn.onclick = function () {
+      var next = AbuPLockSeq.getState().length === 16 ? 32 : 16;
+      AbuPLockSeq.update({ length: next, page: next === 16 ? 0 : AbuPLockSeq.getState().page });
+      lenBtn.textContent = next + ' pas';
+      pageBtn.textContent = AbuPLockSeq.getState().page === 0 ? 'Page 1-16' : 'Page 17-32';
+      renderSteps(AbuPLockSeq.getState().currentStep);
+    };
+    pageBtn.onclick = function () {
+      var p = AbuPLockSeq.getState().page === 0 ? 1 : 0;
+      AbuPLockSeq.update({ page: p });
+      pageBtn.textContent = p === 0 ? 'Page 1-16' : 'Page 17-32';
+      selStep = p * 16;
+      renderSteps(AbuPLockSeq.getState().currentStep); renderLockEditor();
+    };
+    copyBtn.onclick = function () { AbuPLockSeq.copyPage1To2(); renderSteps(AbuPLockSeq.getState().currentStep); };
+    clrTrkBtn.onclick = function () { AbuPLockSeq.clearTrack(selTrack); renderSteps(AbuPLockSeq.getState().currentStep); renderLockEditor(); };
+    rndBtn.onclick = function () { AbuSixMachines.randomizeSweetspot(selTrack); AbuSixMachines.trigger(selTrack, 0.9); renderMacros(); };
 
     MACHINE_DEFS.forEach(function (d) {
       var b = el('button', { type: 'button', style: 'font-size:11px' }, d.label);
@@ -17280,30 +16904,19 @@ W.__V481={ENG:ENG,SPEC:SPEC,BR:BR,err:'',note:note,noteEnd:noteEnd,kill:killAll,
         selTrack = d.id;
         Object.keys(mBtns).forEach(function (k) { mBtns[k].classList.toggle('on', k === d.id); });
         AbuSixMachines.trigger(d.id, 0.9);
-        renderMacros();
-        renderSteps(AbuPLockSeq.getState().currentStep);
-        renderLockEditor();
+        renderMacros(); renderMixer(); renderSteps(AbuPLockSeq.getState().currentStep); renderLockEditor();
       };
-      mBtns[d.id] = b;
-      topRow.appendChild(b);
+      mBtns[d.id] = b; tabRow.appendChild(b);
     });
     mBtns[selTrack].classList.add('on');
 
-    box.appendChild(topRow);
-    box.appendChild(macroArea);
-    box.appendChild(stepArea);
-    box.appendChild(lockArea);
+    box.appendChild(topRow); box.appendChild(tabRow); box.appendChild(macroArea);
+    box.appendChild(mixRow); box.appendChild(stepArea); box.appendChild(lockArea);
     host.appendChild(box);
-
-    renderMacros();
-    renderSteps(-1);
-    renderLockEditor();
+    renderMacros(); renderMixer(); renderSteps(-1); renderLockEditor();
     AbuPLockSeq.setUiStepCallback(function (idx) { renderSteps(idx); });
   }
 
-  /* ═══════════════════════════════════════════════════════════════════════
-     PUBLIC FACADE & BOOTSTRAP
-     ═══════════════════════════════════════════════════════════════════════ */
   W.AbuPerfFX = AbuPerfFX;
   W.AbuSidechain = AbuSidechain;
   W.AbuSixMachines = AbuSixMachines;
@@ -17313,15 +16926,10 @@ W.__V481={ENG:ENG,SPEC:SPEC,BR:BR,err:'',note:note,noteEnd:noteEnd,kill:killAll,
   W.AbuGrokModes = AbuGrokModes;
 
   W.AbuDSPPro = {
-    version: 'v485-pro',
+    version: 'v486-donelab-complete',
     modules: {
-      perfFX: AbuPerfFX,
-      sidechain: AbuSidechain,
-      sixMachines: AbuSixMachines,
-      ladderZDF: AbuLadderZDF,
-      voiceChar: AbuVoiceChar,
-      pLockSeq: AbuPLockSeq,
-      grokModes: AbuGrokModes
+      perfFX: AbuPerfFX, sidechain: AbuSidechain, sixMachines: AbuSixMachines,
+      ladderZDF: AbuLadderZDF, voiceChar: AbuVoiceChar, pLockSeq: AbuPLockSeq, grokModes: AbuGrokModes
     },
     disposeAll: function () {
       [AbuPerfFX, AbuSidechain, AbuSixMachines, AbuLadderZDF, AbuVoiceChar, AbuPLockSeq].forEach(function (m) {
@@ -17333,15 +16941,12 @@ W.__V481={ENG:ENG,SPEC:SPEC,BR:BR,err:'',note:note,noteEnd:noteEnd,kill:killAll,
   function boot() {
     try { installHooks(); } catch (e) {}
     try { AbuGrokModes.injectNonDestructive(); } catch (e) {}
+    try { buildPlayScaleBadge(); } catch (e) {}
     try { buildFxPanel(); } catch (e) {}
     try { buildBeatPanel(); } catch (e) {}
   }
-
-  if (D.readyState === 'loading') {
-    D.addEventListener('DOMContentLoaded', function () { setTimeout(boot, 1200); });
-  } else {
-    setTimeout(boot, 1200);
-  }
+  if (D.readyState === 'loading') D.addEventListener('DOMContentLoaded', function () { setTimeout(boot, 1200); });
+  else setTimeout(boot, 1200);
 })(window, document);
 
 </script></body></html>

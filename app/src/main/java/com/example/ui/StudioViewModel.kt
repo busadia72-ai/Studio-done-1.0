@@ -971,7 +971,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun saveWorkletHtmlToDownloads(onNeedSafPicker: () -> Unit) {
+    fun saveWorkletHtmlToDownloads(
+        assetPath: String = "web/aura_multi_worklet.html",
+        fileName: String = "aura_multi_worklet_v4.html",
+        onNeedSafPicker: () -> Unit
+    ) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             onNeedSafPicker()
             return
@@ -979,21 +983,20 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val app = getApplication<Application>()
-                val fileName = "aura_multi_worklet_v4.html"
                 val values = ContentValues().apply {
                     put(MediaStore.Downloads.DISPLAY_NAME, fileName)
                     put(MediaStore.Downloads.MIME_TYPE, "text/html")
-                    put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/AURA Studio")
+                    put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/donelab studio 1.0")
                 }
                 val uri = app.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
                     ?: throw IllegalStateException("تعذر الإنشاء في التنزيلات")
-                app.assets.open("web/aura_multi_worklet.html").use { input ->
+                app.assets.open(assetPath).use { input ->
                     app.contentResolver.openOutputStream(uri)?.use { out ->
                         input.copyTo(out)
                     }
                 }
                 _uiState.update {
-                    it.copy(statusMessage = "تم حفظ الصفحة في: التنزيلات (Downloads/AURA Studio/$fileName)")
+                    it.copy(statusMessage = "تم حفظ الصفحة في: التنزيلات (Downloads/donelab studio 1.0/$fileName)")
                 }
                 refreshDeviceFiles()
             } catch (e: Throwable) {
@@ -1002,26 +1005,32 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun exportWorkletHtmlToUri(uri: Uri) {
+    fun exportWorkletHtmlToUri(
+        uri: Uri,
+        assetPath: String = "web/aura_multi_worklet.html"
+    ) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                getApplication<Application>().assets.open("web/aura_multi_worklet.html").use { input ->
+                getApplication<Application>().assets.open(assetPath).use { input ->
                     getApplication<Application>().contentResolver.openOutputStream(uri)?.use { out ->
                         input.copyTo(out)
                     }
                 }
-                _uiState.update { it.copy(statusMessage = "تم تصدير نسخة HTML AudioWorklet بنجاح") }
+                _uiState.update { it.copy(statusMessage = "تم تصدير نسخة HTML بنجاح") }
             } catch (e: Throwable) {
                 _uiState.update { it.copy(statusMessage = "فشل تصدير HTML: ${e.message}") }
             }
         }
     }
 
-    fun createShareHtmlIntent(): Intent? {
+    fun createShareHtmlIntent(
+        assetPath: String = "web/aura_multi_worklet.html",
+        fileName: String = "aura_multi_worklet_v4.html"
+    ): Intent? {
         return try {
             val app = getApplication<Application>()
-            val cacheFile = File(app.cacheDir, "aura_multi_worklet_v4.html")
-            app.assets.open("web/aura_multi_worklet.html").use { input ->
+            val cacheFile = File(app.cacheDir, fileName)
+            app.assets.open(assetPath).use { input ->
                 cacheFile.outputStream().use { out -> input.copyTo(out) }
             }
             val uri = FileProvider.getUriForFile(app, "${app.packageName}.fileprovider", cacheFile)
@@ -1029,7 +1038,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 type = "text/html"
                 putExtra(Intent.EXTRA_STREAM, uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }.let { Intent.createChooser(it, "مشاركة أو فتح صفحة AudioWorklet") }
+            }.let { Intent.createChooser(it, "مشاركة أو فتح $fileName") }
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         } catch (_: Throwable) {
             null

@@ -47,6 +47,7 @@ data class PickerSheetData(
 val LocalShowPicker = compositionLocalOf<(PickerSheetData) -> Unit> { {} }
 val LocalOpenWorkletPreview = compositionLocalOf<() -> Unit> { {} }
 val LocalOpenAbuProPreview = compositionLocalOf<() -> Unit> { {} }
+val LocalOpenDonelabPreview = compositionLocalOf<() -> Unit> { {} }
 
 @Composable
 fun TelemetryHeaderBar(

@@ -78,6 +78,7 @@ import com.example.ui.StudioUiState
 import com.example.ui.StudioViewModel
 import com.example.ui.components.LabeledSlider
 import com.example.ui.components.LocalOpenAbuProPreview
+import com.example.ui.components.LocalOpenDonelabPreview
 import com.example.ui.components.LocalOpenWorkletPreview
 import com.example.ui.components.StudioSectionCard
 import com.example.ui.theme.DubViolet
@@ -101,6 +102,7 @@ fun FxExportScreen(
 ) {
     val openWorkletPreview = LocalOpenWorkletPreview.current
     val openAbuProPreview = LocalOpenAbuProPreview.current
+    val openDonelabPreview = LocalOpenDonelabPreview.current
     val context = LocalContext.current
 
     val wavExportLauncher = rememberLauncherForActivityResult(
@@ -109,10 +111,11 @@ fun FxExportScreen(
         if (uri != null) viewModel.exportRecordedWavToUri(uri)
     }
 
+    var pendingExportAsset by remember { mutableStateOf("web/labdone_1_0.html") }
     val htmlExportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("text/html")
     ) { uri ->
-        if (uri != null) viewModel.exportWorkletHtmlToUri(uri)
+        if (uri != null) viewModel.exportWorkletHtmlToUri(uri, pendingExportAsset)
     }
 
     val folderPickerLauncher = rememberLauncherForActivityResult(
@@ -530,11 +533,11 @@ fun FxExportScreen(
             }
         }
 
-        // 4) HTML5 WebAudio + AudioWorklet Edition (Preview + Export)
+        // 4) donelab studio 1.0 & Standalone HTML5 WebAudio Editions (Preview + Export)
         item {
-            StudioSectionCard(title = "نسخة الويب المحمولة — WebAudio AudioWorklet v4.0", accentColor = ElectricCyan) {
+            StudioSectionCard(title = "donelab studio 1.0 — نسخ الويب والمحركات الكاملة", accentColor = ElectricCyan) {
                 Text(
-                    text = "نسخة HTML مستقلة تعمل بمحرك AudioWorkletProcessor وساعة Lookahead ومخزن SF2 Int16 مضغوط، جاهزة للمعاينة الفورية أو الحفظ في التنزيلات.",
+                    text = "النسخة الكاملة donelab studio 1.0 تجمع محرك Kronos مع جميع الوحدات الـ 6 المكتملة (Performance FX، Sidechain، Six Machines بميكسر مستقل، Ladder ZDF 24dB، Voice Character 8×8، ومقسّم Parameter Locks 16/32 خطوة) بالإضافة إلى مقامات Grok.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -544,13 +547,13 @@ fun FxExportScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Button(
-                        onClick = { openWorkletPreview() },
+                        onClick = { openDonelabPreview() },
                         modifier = Modifier
                             .defaultMinSize(minHeight = 48.dp)
-                            .testTag("open_worklet_preview_button"),
-                        colors = ButtonDefaults.buttonColors(containerColor = ElectricCyan, contentColor = StudioObsidianBg)
+                            .testTag("open_donelab_preview_button"),
+                        colors = ButtonDefaults.buttonColors(containerColor = EmeraldMeter, contentColor = StudioObsidianBg)
                     ) {
-                        Text("معاينة نسخة WebAudio")
+                        Text("معاينة donelab studio 1.0")
                     }
                     Button(
                         onClick = { openAbuProPreview() },
@@ -561,30 +564,58 @@ fun FxExportScreen(
                     ) {
                         Text("معاينة أبو صنج v483 Pro")
                     }
+                    Button(
+                        onClick = { openWorkletPreview() },
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("open_worklet_preview_button"),
+                        colors = ButtonDefaults.buttonColors(containerColor = ElectricCyan, contentColor = StudioObsidianBg)
+                    ) {
+                        Text("معاينة نسخة WebAudio")
+                    }
                     OutlinedButton(
-                        onClick = { viewModel.saveWorkletHtmlToDownloads { htmlExportLauncher.launch("aura_multi_worklet_v4.html") } },
+                        onClick = {
+                            viewModel.saveWorkletHtmlToDownloads(
+                                assetPath = "web/labdone_1_0.html",
+                                fileName = "donelab_studio_1_0.html"
+                            ) {
+                                pendingExportAsset = "web/labdone_1_0.html"
+                                htmlExportLauncher.launch("donelab_studio_1_0.html")
+                            }
+                        },
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("export_donelab_html_button"),
+                        border = BorderStroke(1.dp, EmeraldMeter.copy(alpha = 0.7f))
+                    ) {
+                        Text("حفظ donelab studio 1.0", color = EmeraldMeter)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            viewModel.createShareHtmlIntent(
+                                assetPath = "web/labdone_1_0.html",
+                                fileName = "donelab_studio_1_0.html"
+                            )?.let { context.startActivity(it) }
+                        },
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("share_donelab_html_button")
+                    ) {
+                        Text("مشاركة / فتح")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            viewModel.saveWorkletHtmlToDownloads {
+                                pendingExportAsset = "web/aura_multi_worklet.html"
+                                htmlExportLauncher.launch("aura_multi_worklet_v4.html")
+                            }
+                        },
                         modifier = Modifier
                             .defaultMinSize(minHeight = 48.dp)
                             .testTag("export_worklet_html_button"),
                         border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.7f))
                     ) {
-                        Text("حفظ في التنزيلات (HTML)", color = ElectricCyan)
-                    }
-                    OutlinedButton(
-                        onClick = { viewModel.createShareHtmlIntent()?.let { context.startActivity(it) } },
-                        modifier = Modifier
-                            .defaultMinSize(minHeight = 48.dp)
-                            .testTag("share_worklet_html_button")
-                    ) {
-                        Text("مشاركة / فتح")
-                    }
-                    OutlinedButton(
-                        onClick = { htmlExportLauncher.launch("aura_multi_worklet_v4.html") },
-                        modifier = Modifier
-                            .defaultMinSize(minHeight = 48.dp)
-                            .testTag("export_worklet_saf_button")
-                    ) {
-                        Text("مجلد مخصص...")
+                        Text("حفظ نسخة WebAudio", color = ElectricCyan)
                     }
                 }
 

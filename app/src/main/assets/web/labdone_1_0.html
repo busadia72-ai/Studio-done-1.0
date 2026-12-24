@@ -66,7 +66,7 @@ try{
 </script><script id="v30dbg">window.__W=[];/[?&]debug=1/.test(location.search)&&(function(){const push=(k,a)=>{try{__W.push(k+': '+[].map.call(a,x=>x&&x.message?x.name+' '+x.message:String(x)).join(' ').slice(0,150));if(__W.length>5)__W.shift()}catch(e){}};['warn','error'].forEach(k=>{const o=console[k];console[k]=function(){push(k,arguments);return o.apply(console,arguments)}});window.addEventListener('error',e=>push('err',[e.message]));window.addEventListener('unhandledrejection',e=>push('rej',[e.reason]))})()</script>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>LabDone 1.0 — Studio Synth &amp; Sampler</title><script id="v101seed">/* LabDone 1.0: personal seed stripped (58046 bytes saved); live localStorage preserved. */</script>
+<title>donelab studio 1.0 — Synth, Sampler &amp; DSP Suite</title><script id="v101seed">/* LabDone 1.0: personal seed stripped (58046 bytes saved); live localStorage preserved. */</script>
 <style>
 :root{--bg:#161412;--card:#201c19;--ink:#EFE6D8;--mute:#9a8f80;--line:#3a332d;--ac:#B5793A;--tint:#2c2621;--key:#EFE6D8;--keyB:#161412;--on:#161412;--red:#c0392b}
 :root[data-theme="light"]{--bg:#F1F3F2;--card:#fff;--ink:#1F2A30;--mute:#6B7A80;--line:#DDE3E3;--ac:#2F6B7C;--tint:#E3EDEF;--key:#fff;--keyB:#26343A;--on:#fff}
@@ -16434,4 +16434,1824 @@ W.__V481={ENG:ENG,SPEC:SPEC,BR:BR,err:'',note:note,noteEnd:noteEnd,kill:killAll,
     }
   };
 })();
+</script><script id="v486-dsp-suite">
+/* ═══════════════════════════════════════════════════════════════════════════
+   donelab studio 1.0 · Complete DSP Extension Suite (v486)
+   Clean-room Web Audio API re-implementation of design concepts from:
+     - STRANGER SYNTH (8 Performance FX + Sidechain GainNode envelope)
+     - SIX MACHINES   (6 Macro Drum Engines w/ per-ch mixer + 16/32 P-Lock Seq)
+     - PROBLEM 6      (4-Pole 24dB/oct ZDF Ladder Worklet + Voice Character 8x8)
+     - Grok Modes/Maqam reference (bilingual formatter + non-destructive Sikah 550¢)
+
+   STRICT GUARANTEES:
+     - Zero modifications to P schema, abusanj_v8, abusanj_v100nn, localStorage keys,
+       snap(), load(), persist(), SK, US, PRE, or original init().
+     - Zero code copied from MPL-2.0 / GPL-3.0 firmwares.
+     - Every module implements: { init(params), update(params), noteOn(note, vel), noteOff(note), dispose() }.
+   ═══════════════════════════════════════════════════════════════════════════ */
+(function (W, D) {
+  'use strict';
+
+  if (W.__V486_LOADED) return;
+  W.__V486_LOADED = true;
+
+  var clamp = function (v, lo, hi) { return v < lo ? lo : v > hi ? hi : v; };
+  var lerp = function (a, b, t) { return a + (b - a) * t; };
+  var getCtx = function () { try { return (typeof ctx !== 'undefined' && ctx && typeof ctx.createGain === 'function') ? ctx : null; } catch (e) { return null; } };
+  var getP = function () { try { return (typeof P !== 'undefined' && P) ? P : null; } catch (e) { return null; } };
+  var getPat = function () { try { return (typeof pat !== 'undefined' && pat) ? pat : null; } catch (e) { return null; } };
+  var getSC = function () { try { return (typeof SC !== 'undefined' && SC) ? SC : null; } catch (e) { return null; } };
+  var getMO = function () { try { return (typeof MO !== 'undefined' && MO) ? MO : null; } catch (e) { return null; } };
+  var getTr = function () { try { return (typeof tr !== 'undefined' && tr) ? tr : null; } catch (e) { return null; } };
+  var getDryB = function () { try { return (typeof dryB !== 'undefined' && dryB) ? dryB : null; } catch (e) { return null; } };
+  var getDrumBus = function () { try { return (typeof drumBus !== 'undefined' && drumBus) ? drumBus : null; } catch (e) { return null; } };
+  var getNbuf = function () { try { return (typeof nbuf !== 'undefined' && nbuf) ? nbuf : null; } catch (e) { return null; } };
+  var safeRegister = function (name, api) {
+    try {
+      if (W.AbuCore && typeof W.AbuCore.register === 'function') W.AbuCore.register(name, api);
+    } catch (e) {}
+  };
+  var ensureNoiseBuffer = function (c, sec) {
+    var b = getNbuf();
+    if (b && b.sampleRate === c.sampleRate && (!sec || b.duration >= sec)) return b;
+    var len = Math.max(1, Math.floor(c.sampleRate * (sec || 2)));
+    var buf = c.createBuffer(1, len, c.sampleRate);
+    var d = buf.getChannelData(0);
+    var s = 0x13579bdf;
+    for (var i = 0; i < len; i++) {
+      s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+      d[i] = (s / 2147483648) - 1;
+    }
+    return buf;
+  };
+  var makeSoftClipCurve = function (drive, len) {
+    var n = len || 1024;
+    var c = new Float32Array(n);
+    var k = 1 + clamp(drive, 0, 1) * 10;
+    var norm = Math.tanh(k) || 1;
+    for (var i = 0; i < n; i++) {
+      var x = (i / (n - 1)) * 2 - 1;
+      c[i] = Math.tanh(x * k) / norm;
+    }
+    return c;
+  };
+  var makeGatedIR = function (c, seconds) {
+    var dur = clamp(seconds || 0.24, 0.06, 0.8);
+    var len = Math.max(1, Math.floor(c.sampleRate * dur));
+    var buf = c.createBuffer(2, len, c.sampleRate);
+    var s = 0x2468ace1;
+    for (var ch = 0; ch < 2; ch++) {
+      var d = buf.getChannelData(ch);
+      for (var i = 0; i < len; i++) {
+        var u = i / len;
+        var env = u < 0.88 ? Math.pow(1 - u * 0.35, 0.6) : (1 - (u - 0.88) / 0.12);
+        s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+        d[i] = ((s / 2147483648) - 1) * env * (ch === 0 ? 0.9 : 0.88);
+      }
+    }
+    return buf;
+  };
+
+  /* ═══════════════════════════════════════════════════════════════════════
+     MODULE 1: AbuPerfFX — 8 Triggerable Master Performance FX
+     (inspired by STRANGER SYNTH concepts; strict neutral bypass at 0)
+     ═══════════════════════════════════════════════════════════════════════ */
+  var PERF_FX_KEYS = [
+    'tapeStop', 'vhs', 'rewind', 'gatedReverb',
+    'echoThrow', 'lightsOut', 'walkie', 'riser'
+  ];
+  var PERF_FX_LABELS = {
+    tapeStop: 'TAPE STOP',
+    vhs: 'VHS',
+    rewind: 'REWIND',
+    gatedReverb: 'GATED REV',
+    echoThrow: 'ECHO THROW',
+    lightsOut: 'LIGHTS OUT',
+    walkie: 'WALKIE',
+    riser: 'RISER'
+  };
+
+  var AbuPerfFX = (function () {
+    var SMOOTH = 0.02;
+    var state = {
+      amounts: {
+        tapeStop: 0, vhs: 0, rewind: 0, gatedReverb: 0,
+        echoThrow: 0, lightsOut: 0, walkie: 0, riser: 0
+      },
+      active: {
+        tapeStop: false, vhs: false, rewind: false, gatedReverb: false,
+        echoThrow: false, lightsOut: false, walkie: false, riser: false
+      },
+      tapeStopMs: 200,
+      riserBars: 1,
+      gatedDecayMs: 220,
+      echoDiv: 0.75
+    };
+    var graph = null;
+    var hooked = false;
+    var rewindBuf = null;
+    var rewindTimer = 0;
+    var onUiChange = null;
+
+    function notifyUi() {
+      if (typeof onUiChange === 'function') {
+        try { onUiChange(api.getState()); } catch (e) {}
+      }
+    }
+    function isAnyActive() {
+      for (var i = 0; i < PERF_FX_KEYS.length; i++) {
+        if (state.amounts[PERF_FX_KEYS[i]] > 0.0005) return true;
+      }
+      return false;
+    }
+    function eff(k) { return clamp(state.amounts[k] || 0, 0, 1); }
+
+    function buildGraph(c) {
+      if (graph && graph.ctx === c) return graph;
+      var input = c.createGain();
+      var output = c.createGain();
+      var mainChainIn = c.createGain();
+      var dryBypass = c.createGain();
+      var wetMaster = c.createGain();
+      dryBypass.gain.value = 1;
+      wetMaster.gain.value = 0;
+
+      // 1) TAPE STOP
+      var tapeDelay = c.createDelay(1.2);
+      tapeDelay.delayTime.value = 0.001;
+      var tapeWet = c.createGain(); tapeWet.gain.value = 0;
+      var tapeDry = c.createGain(); tapeDry.gain.value = 1;
+      var tapeOut = c.createGain();
+
+      // 2) VHS
+      var vhsDelay = c.createDelay(0.05); vhsDelay.delayTime.value = 0.006;
+      var vhsLfo = c.createOscillator(); vhsLfo.type = 'sine'; vhsLfo.frequency.value = 1.6;
+      var vhsLfoDepth = c.createGain(); vhsLfoDepth.gain.value = 0;
+      vhsLfo.connect(vhsLfoDepth); vhsLfoDepth.connect(vhsDelay.delayTime); vhsLfo.start();
+      var vhsLp = c.createBiquadFilter(); vhsLp.type = 'lowpass'; vhsLp.frequency.value = 20000; vhsLp.Q.value = 0.7;
+      var vhsSat = c.createWaveShaper(); vhsSat.curve = makeSoftClipCurve(0.25, 512);
+      var vhsWet = c.createGain(); vhsWet.gain.value = 0;
+      var vhsDry = c.createGain(); vhsDry.gain.value = 1;
+      var vhsHissSrc = c.createBufferSource(); vhsHissSrc.buffer = ensureNoiseBuffer(c, 2); vhsHissSrc.loop = true;
+      var vhsHissBp = c.createBiquadFilter(); vhsHissBp.type = 'bandpass'; vhsHissBp.frequency.value = 4200; vhsHissBp.Q.value = 0.6;
+      var vhsHissG = c.createGain(); vhsHissG.gain.value = 0;
+      vhsHissSrc.connect(vhsHissBp); vhsHissBp.connect(vhsHissG); vhsHissSrc.start();
+      var vhsOut = c.createGain();
+
+      // 3) WALKIE
+      var walkieHp = c.createBiquadFilter(); walkieHp.type = 'highpass'; walkieHp.frequency.value = 420; walkieHp.Q.value = 0.9;
+      var walkieLp = c.createBiquadFilter(); walkieLp.type = 'lowpass'; walkieLp.frequency.value = 2800; walkieLp.Q.value = 1.8;
+      var walkieDrive = c.createWaveShaper(); walkieDrive.curve = makeSoftClipCurve(0.65, 512);
+      var walkieWet = c.createGain(); walkieWet.gain.value = 0;
+      var walkieDry = c.createGain(); walkieDry.gain.value = 1;
+      var walkieOut = c.createGain();
+
+      // 4) LIGHTS OUT
+      var lightsLp = c.createBiquadFilter(); lightsLp.type = 'lowpass'; lightsLp.frequency.value = 20000; lightsLp.Q.value = 0.85;
+      var lightsGain = c.createGain(); lightsGain.gain.value = 1;
+
+      // 5) GATED REVERB
+      var gatedConv = c.createConvolver();
+      gatedConv.buffer = makeGatedIR(c, state.gatedDecayMs / 1000);
+      var gatedEnv = c.createGain(); gatedEnv.gain.value = 0;
+      var gatedAmt = c.createGain(); gatedAmt.gain.value = 0;
+
+      // 6) ECHO THROW
+      var echoDelay = c.createDelay(1.5); echoDelay.delayTime.value = 0.375;
+      var echoBp = c.createBiquadFilter(); echoBp.type = 'bandpass'; echoBp.frequency.value = 1400; echoBp.Q.value = 0.8;
+      var echoFb = c.createGain(); echoFb.gain.value = 0.58;
+      var echoSend = c.createGain(); echoSend.gain.value = 0;
+      var echoWet = c.createGain(); echoWet.gain.value = 0;
+
+      // 7) RISER & 8) REWIND
+      var riserGain = c.createGain(); riserGain.gain.value = 0;
+      var rewindGain = c.createGain(); rewindGain.gain.value = 0;
+
+      // Signal graph wiring
+      input.connect(dryBypass); dryBypass.connect(output);
+      input.connect(mainChainIn);
+
+      mainChainIn.connect(tapeDry); tapeDry.connect(tapeOut);
+      mainChainIn.connect(tapeDelay); tapeDelay.connect(tapeWet); tapeWet.connect(tapeOut);
+
+      tapeOut.connect(vhsDry); vhsDry.connect(vhsOut);
+      tapeOut.connect(vhsDelay); vhsDelay.connect(vhsLp); vhsLp.connect(vhsSat); vhsSat.connect(vhsWet); vhsWet.connect(vhsOut);
+      vhsHissG.connect(vhsOut);
+
+      vhsOut.connect(walkieDry); walkieDry.connect(walkieOut);
+      vhsOut.connect(walkieHp); walkieHp.connect(walkieLp); walkieLp.connect(walkieDrive); walkieDrive.connect(walkieWet); walkieWet.connect(walkieOut);
+
+      walkieOut.connect(lightsLp); lightsLp.connect(lightsGain); lightsGain.connect(wetMaster);
+
+      lightsGain.connect(gatedConv); gatedConv.connect(gatedEnv); gatedEnv.connect(gatedAmt); gatedAmt.connect(wetMaster);
+      lightsGain.connect(echoSend); echoSend.connect(echoDelay); echoDelay.connect(echoBp); echoBp.connect(echoFb); echoFb.connect(echoDelay); echoBp.connect(echoWet); echoWet.connect(wetMaster);
+
+      riserGain.connect(wetMaster);
+      rewindGain.connect(wetMaster);
+      wetMaster.connect(output);
+
+      var analyser = c.createAnalyser();
+      analyser.fftSize = 2048;
+      input.connect(analyser);
+
+      graph = {
+        ctx: c, input: input, output: output,
+        dryBypass: dryBypass, wetMaster: wetMaster, mainChainIn: mainChainIn,
+        tapeDelay: tapeDelay, tapeWet: tapeWet, tapeDry: tapeDry,
+        vhsDelay: vhsDelay, vhsLfo: vhsLfo, vhsLfoDepth: vhsLfoDepth,
+        vhsLp: vhsLp, vhsWet: vhsWet, vhsDry: vhsDry, vhsHissSrc: vhsHissSrc, vhsHissG: vhsHissG,
+        walkieWet: walkieWet, walkieDry: walkieDry,
+        lightsLp: lightsLp, lightsGain: lightsGain,
+        gatedConv: gatedConv, gatedEnv: gatedEnv, gatedAmt: gatedAmt,
+        echoDelay: echoDelay, echoFb: echoFb, echoSend: echoSend, echoWet: echoWet,
+        riserGain: riserGain, rewindGain: rewindGain, analyser: analyser,
+        riserSrc: null, rewindSrc: null,
+        disposables: [vhsLfo, vhsHissSrc]
+      };
+      return graph;
+    }
+
+    function spliceIntoMaster() {
+      var c = getCtx(), mo = getMO(), gD = W.ABU_GD;
+      if (!c || !mo || !mo.o || !gD || hooked) return false;
+      try {
+        var g = buildGraph(c);
+        mo.o.disconnect(gD);
+        mo.o.connect(g.input);
+        g.output.connect(gD);
+        hooked = true;
+        applyAll(c.currentTime);
+        return true;
+      } catch (e) {
+        return false;
+      }
+    }
+
+    function applyAll(t) {
+      if (!graph) return;
+      var c = graph.ctx;
+      var now = (typeof t === 'number') ? t : c.currentTime;
+      var any = isAnyActive();
+
+      graph.dryBypass.gain.setTargetAtTime(any ? 0 : 1, now, SMOOTH);
+      graph.wetMaster.gain.setTargetAtTime(any ? 1 : 0, now, SMOOTH);
+
+      var vhs = eff('vhs');
+      graph.vhsDry.gain.setTargetAtTime(1 - vhs, now, SMOOTH);
+      graph.vhsWet.gain.setTargetAtTime(vhs, now, SMOOTH);
+      graph.vhsLfoDepth.gain.setTargetAtTime(vhs * 0.0028, now, SMOOTH);
+      graph.vhsLp.frequency.setTargetAtTime(lerp(20000, 3100, vhs), now, SMOOTH);
+      graph.vhsHissG.gain.setTargetAtTime(vhs * 0.012, now, SMOOTH);
+
+      var wk = eff('walkie');
+      graph.walkieDry.gain.setTargetAtTime(1 - wk, now, SMOOTH);
+      graph.walkieWet.gain.setTargetAtTime(wk * 1.15, now, SMOOTH);
+
+      var lo = eff('lightsOut');
+      graph.lightsLp.frequency.setTargetAtTime(20000 * Math.pow(180 / 20000, lo), now, 0.035);
+      graph.lightsGain.gain.setTargetAtTime(lerp(1, 0.22, lo), now, 0.035);
+
+      var gr = eff('gatedReverb');
+      graph.gatedAmt.gain.setTargetAtTime(gr * 0.85, now, SMOOTH);
+
+      var ec = eff('echoThrow');
+      var p = getP();
+      var bpm = clamp((p && p.bpm) ? p.bpm : 96, 40, 240);
+      graph.echoDelay.delayTime.setTargetAtTime(clamp((60 / bpm) * state.echoDiv, 0.08, 1.4), now, 0.03);
+      graph.echoSend.gain.setTargetAtTime(ec, now, SMOOTH);
+      graph.echoWet.gain.setTargetAtTime(ec * 0.75, now, SMOOTH);
+      graph.echoFb.gain.setTargetAtTime(lerp(0.3, 0.74, ec), now, SMOOTH);
+
+      var rs = eff('riser');
+      if (rs <= 0.001 && graph.riserSrc) {
+        try { graph.riserSrc.stop(now + 0.04); } catch (e) {}
+        graph.riserSrc = null;
+      }
+      graph.riserGain.gain.setTargetAtTime(rs * 0.28, now, SMOOTH);
+      graph.rewindGain.gain.setTargetAtTime(eff('rewind') * 0.9, now, SMOOTH);
+
+      if (eff('tapeStop') <= 0.001) {
+        graph.tapeDry.gain.setTargetAtTime(1, now, 0.025);
+        graph.tapeWet.gain.setTargetAtTime(0, now, 0.025);
+        graph.tapeDelay.delayTime.setTargetAtTime(0.001, now, 0.025);
+      }
+    }
+
+    function triggerGateEnvelope(when) {
+      if (!graph) return;
+      var gr = eff('gatedReverb');
+      if (gr <= 0.001) return;
+      var c = graph.ctx;
+      var t = Math.max(c.currentTime, when || 0);
+      var hold = clamp(state.gatedDecayMs / 1000, 0.06, 0.6);
+      var g = graph.gatedEnv.gain;
+      g.cancelScheduledValues(t);
+      g.setValueAtTime(0.0001, t);
+      g.linearRampToValueAtTime(1.0, t + 0.004);
+      g.setValueAtTime(1.0, t + hold * 0.85);
+      g.linearRampToValueAtTime(0.0001, t + hold);
+    }
+
+    function triggerTapeStop(on) {
+      state.active.tapeStop = !!on;
+      state.amounts.tapeStop = on ? 1 : 0;
+      if (!graph) { notifyUi(); return; }
+      var c = graph.ctx, now = c.currentTime;
+      var dur = clamp((state.tapeStopMs || 200) / 1000, 0.08, 1.0);
+      applyAll(now);
+      if (on) {
+        graph.tapeDry.gain.cancelScheduledValues(now);
+        graph.tapeWet.gain.cancelScheduledValues(now);
+        graph.tapeDelay.delayTime.cancelScheduledValues(now);
+        graph.tapeDry.gain.setValueAtTime(0, now);
+        graph.tapeWet.gain.setValueAtTime(1, now);
+        graph.tapeDelay.delayTime.setValueAtTime(0.001, now);
+        graph.tapeDelay.delayTime.linearRampToValueAtTime(dur * 0.95, now + dur);
+        graph.tapeWet.gain.setValueAtTime(1, now + dur * 0.55);
+        graph.tapeWet.gain.linearRampToValueAtTime(0.0001, now + dur + 0.04);
+      } else {
+        graph.tapeWet.gain.cancelScheduledValues(now);
+        graph.tapeDry.gain.cancelScheduledValues(now);
+        graph.tapeDelay.delayTime.cancelScheduledValues(now);
+        graph.tapeDelay.delayTime.linearRampToValueAtTime(0.001, now + 0.04);
+        graph.tapeDry.gain.setTargetAtTime(1, now, 0.015);
+        graph.tapeWet.gain.setTargetAtTime(0, now, 0.015);
+      }
+      notifyUi();
+    }
+
+    function triggerRiser(on) {
+      state.active.riser = !!on;
+      if (!on) { state.amounts.riser = 0; applyAll(); notifyUi(); return; }
+      state.amounts.riser = Math.max(state.amounts.riser, 0.78);
+      if (!graph) { notifyUi(); return; }
+      var c = graph.ctx, now = c.currentTime, p = getP();
+      var bpm = clamp((p && p.bpm) ? p.bpm : 96, 40, 240);
+      var dur = (60 / bpm) * 4 * clamp(state.riserBars || 1, 1, 2);
+      if (graph.riserSrc) try { graph.riserSrc.stop(now); } catch (e) {}
+      var src = c.createBufferSource();
+      src.buffer = ensureNoiseBuffer(c, Math.max(2, dur + 0.2));
+      src.loop = true;
+      var bp = c.createBiquadFilter();
+      bp.type = 'bandpass'; bp.Q.value = 3.2;
+      bp.frequency.setValueAtTime(180, now);
+      bp.frequency.exponentialRampToValueAtTime(6800, now + dur);
+      var env = c.createGain();
+      env.gain.setValueAtTime(0.001, now);
+      env.gain.exponentialRampToValueAtTime(1.0, now + dur * 0.96);
+      env.gain.linearRampToValueAtTime(0.0001, now + dur + 0.04);
+      src.connect(bp); bp.connect(env); env.connect(graph.riserGain);
+      src.start(now); src.stop(now + dur + 0.06);
+      graph.riserSrc = src;
+      applyAll(now); notifyUi();
+      src.onended = function () {
+        if (graph && graph.riserSrc === src) {
+          graph.riserSrc = null; state.active.riser = false; state.amounts.riser = 0; applyAll(); notifyUi();
+        }
+      };
+    }
+
+    function triggerRewind(on) {
+      state.active.rewind = !!on;
+      if (!on) { state.amounts.rewind = 0; clearTimeout(rewindTimer); applyAll(); notifyUi(); return; }
+      state.amounts.rewind = Math.max(state.amounts.rewind, 0.85);
+      if (!graph) { notifyUi(); return; }
+      var c = graph.ctx, now = c.currentTime;
+      var n = graph.analyser.fftSize, snap = new Float32Array(n);
+      graph.analyser.getFloatTimeDomainData(snap);
+      var out = c.createBuffer(1, n, c.sampleRate), d = out.getChannelData(0);
+      for (var i = 0; i < n; i++) d[i] = snap[n - 1 - i] * Math.sin(Math.PI * (i / (n - 1))) * 1.4;
+      rewindBuf = out;
+      if (graph.rewindSrc) try { graph.rewindSrc.stop(now); } catch (e) {}
+      var src = c.createBufferSource();
+      src.buffer = rewindBuf; src.loop = true;
+      src.playbackRate.setValueAtTime(0.85, now);
+      src.playbackRate.exponentialRampToValueAtTime(2.6, now + 0.42);
+      var env = c.createGain();
+      env.gain.setValueAtTime(0.001, now);
+      env.gain.linearRampToValueAtTime(0.95, now + 0.025);
+      env.gain.setValueAtTime(0.95, now + 0.34);
+      env.gain.linearRampToValueAtTime(0.0001, now + 0.45);
+      src.connect(env); env.connect(graph.rewindGain);
+      src.start(now); src.stop(now + 0.47);
+      graph.rewindSrc = src;
+      applyAll(now); notifyUi();
+      clearTimeout(rewindTimer);
+      rewindTimer = setTimeout(function () {
+        state.active.rewind = false; state.amounts.rewind = 0; applyAll(); notifyUi();
+      }, 480);
+    }
+
+    function resetAll() {
+      clearTimeout(rewindTimer);
+      PERF_FX_KEYS.forEach(function (k) { state.amounts[k] = 0; state.active[k] = false; });
+      if (graph && graph.riserSrc) { try { graph.riserSrc.stop(); } catch (e) {} graph.riserSrc = null; }
+      if (graph && graph.rewindSrc) { try { graph.rewindSrc.stop(); } catch (e) {} graph.rewindSrc = null; }
+      applyAll(); notifyUi();
+    }
+
+    var api = {
+      name: 'AbuPerfFX',
+      keys: PERF_FX_KEYS.slice(),
+      labels: PERF_FX_LABELS,
+      init: function (params) { if (params) api.update(params); spliceIntoMaster(); return api; },
+      update: function (params) {
+        if (!params || typeof params !== 'object') return;
+        if (typeof params.tapeStopMs === 'number') state.tapeStopMs = clamp(params.tapeStopMs, 80, 1000);
+        if (typeof params.riserBars === 'number') state.riserBars = clamp(Math.round(params.riserBars), 1, 2);
+        if (typeof params.echoDiv === 'number') state.echoDiv = clamp(params.echoDiv, 0.25, 2.0);
+        if (typeof params.gatedDecayMs === 'number') {
+          state.gatedDecayMs = clamp(params.gatedDecayMs, 60, 600);
+          if (graph) graph.gatedConv.buffer = makeGatedIR(graph.ctx, state.gatedDecayMs / 1000);
+        }
+        var src = params.amounts || params;
+        for (var i = 0; i < PERF_FX_KEYS.length; i++) {
+          var k = PERF_FX_KEYS[i];
+          if (typeof src[k] === 'number') {
+            state.amounts[k] = clamp(src[k], 0, 1);
+            state.active[k] = state.amounts[k] > 0.001;
+          }
+        }
+        applyAll(); notifyUi();
+      },
+      noteOn: function (note, vel) {
+        if (state.amounts.gatedReverb > 0.001 && (vel === undefined || vel > 0)) triggerGateEnvelope();
+      },
+      noteOff: function () {},
+      dispose: function () {
+        clearTimeout(rewindTimer);
+        if (graph) {
+          try {
+            var mo = getMO(), gD = W.ABU_GD;
+            if (hooked && mo && mo.o && gD) { mo.o.disconnect(graph.input); graph.output.disconnect(gD); mo.o.connect(gD); }
+            graph.disposables.forEach(function (n) { try { n.stop(); } catch (e) {} });
+            if (graph.riserSrc) try { graph.riserSrc.stop(); } catch (e) {}
+            if (graph.rewindSrc) try { graph.rewindSrc.stop(); } catch (e) {}
+          } catch (e) {}
+        }
+        hooked = false; graph = null;
+      },
+      setAmount: function (key, val) {
+        if (PERF_FX_KEYS.indexOf(key) === -1) return;
+        state.amounts[key] = clamp(+val || 0, 0, 1);
+        state.active[key] = state.amounts[key] > 0.001;
+        spliceIntoMaster(); applyAll(); notifyUi();
+      },
+      trigger: function (key, on) {
+        if (PERF_FX_KEYS.indexOf(key) === -1) return;
+        spliceIntoMaster();
+        if (key === 'tapeStop') return triggerTapeStop(on);
+        if (key === 'riser') return triggerRiser(on);
+        if (key === 'rewind') return triggerRewind(on);
+        state.active[key] = !!on;
+        state.amounts[key] = on ? (key === 'gatedReverb' ? 0.8 : 0.85) : 0;
+        applyAll();
+        if (key === 'gatedReverb' && on) triggerGateEnvelope();
+        notifyUi();
+      },
+      triggerGate: triggerGateEnvelope,
+      resetAll: resetAll,
+      setUiCallback: function (fn) { onUiChange = fn; },
+      attachIfReady: spliceIntoMaster,
+      getState: function () {
+        return {
+          hooked: hooked,
+          amounts: Object.assign({}, state.amounts),
+          active: Object.assign({}, state.active),
+          bypassed: !isAnyActive(),
+          tapeStopMs: state.tapeStopMs,
+          riserBars: state.riserBars,
+          gatedDecayMs: state.gatedDecayMs,
+          echoDiv: state.echoDiv
+        };
+      }
+    };
+    safeRegister('AbuPerfFX', api);
+    return api;
+  })();
+
+  /* ═══════════════════════════════════════════════════════════════════════
+     MODULE 2: AbuSidechain — Dedicated GainNode Ducking Envelope
+     Attack: 5 ms · Release: 150 ms · Ratios: 1/4, 1/8, 1/2
+     Triggers: MIDI Note 36 Ch 10 (0x99), Internal kick (pat[0]/hit 0), Clock
+     ═══════════════════════════════════════════════════════════════════════ */
+  var AbuSidechain = (function () {
+    var DIV_BEATS = { '1/4': 1.0, '1/8': 0.5, '1/2': 2.0 };
+    var state = {
+      enabled: false, depth: 0.72, attackMs: 5, releaseMs: 150,
+      ratio: '1/4', source: 'both', trigCount: 0, lastGain: 1
+    };
+    var scGain = null, hookedBus = false, clockTimer = 0;
+    var midiBound = new WeakSet(), onPulse = null;
+
+    function computeDivisionMs(ratio, bpm) {
+      return (60000 / clamp(bpm || 96, 40, 240)) * (DIV_BEATS[ratio] || 1.0);
+    }
+    function computeEnvelopeGain(elapsedSec, depth, attackSec, releaseSec) {
+      var d = clamp(depth, 0, 1), atk = Math.max(0.001, attackSec), rel = Math.max(0.005, releaseSec);
+      var floor = 1 - d;
+      if (elapsedSec < 0) return 1;
+      if (elapsedSec <= atk) return lerp(1, floor, elapsedSec / atk);
+      var rt = elapsedSec - atk;
+      if (rt >= rel) return 1;
+      var p = rt / rel;
+      return floor + (1 - floor) * (1 - Math.pow(1 - p, 2));
+    }
+    function spliceBus() {
+      var c = getCtx(), trNode = getTr(), dryNode = getDryB();
+      if (!c || !trNode || !dryNode || hookedBus) return false;
+      try {
+        scGain = c.createGain();
+        scGain.gain.value = 1;
+        trNode.disconnect(dryNode);
+        trNode.connect(scGain);
+        scGain.connect(dryNode);
+        hookedBus = true;
+        return true;
+      } catch (e) { return false; }
+    }
+    function duck(when) {
+      state.trigCount++;
+      if (!state.enabled) return;
+      spliceBus();
+      if (typeof onPulse === 'function') { try { onPulse(); } catch (e) {} }
+      if (!scGain) return;
+      var c = scGain.context;
+      var t = Math.max(c.currentTime, typeof when === 'number' ? when : c.currentTime);
+      var atk = Math.max(0.001, state.attackMs / 1000);
+      var rel = Math.max(0.01, state.releaseMs / 1000);
+      var floor = Math.max(0.001, 1 - clamp(state.depth, 0, 1));
+      var g = scGain.gain;
+      g.cancelScheduledValues(t);
+      g.setValueAtTime(1.0, t);
+      g.linearRampToValueAtTime(floor, t + atk);
+      g.linearRampToValueAtTime(1.0, t + atk + rel);
+      state.lastGain = floor;
+    }
+    function handleMidiMessage(ev) {
+      if (!ev || !ev.data || ev.data.length < 3) return;
+      var status = ev.data[0], note = ev.data[1], vel = ev.data[2];
+      if ((status & 0xF0) === 0x90 && vel > 0 && (status & 0x0F) === 9 && note === 36) {
+        if (state.source === 'midi' || state.source === 'both') duck();
+      }
+    }
+    function bindMidiInputs() {
+      try {
+        if (!navigator.requestMIDIAccess) return;
+        navigator.requestMIDIAccess().then(function (acc) {
+          var bind = function () {
+            acc.inputs.forEach(function (inp) {
+              if (!midiBound.has(inp)) { midiBound.add(inp); inp.addEventListener('midimessage', handleMidiMessage); }
+            });
+          };
+          bind(); acc.addEventListener('statechange', bind);
+        }).catch(function () {});
+      } catch (e) {}
+    }
+    function restartClock() {
+      clearInterval(clockTimer); clockTimer = 0;
+      if (!state.enabled || state.source !== 'clock') return;
+      var p = getP();
+      clockTimer = setInterval(function () { if (state.enabled && state.source === 'clock') duck(); }, Math.max(60, computeDivisionMs(state.ratio, p && p.bpm)));
+    }
+    function onStepHook(s, when) {
+      if (!state.enabled) return;
+      var idx = s & 15;
+      var stepDiv = Math.max(1, Math.round((DIV_BEATS[state.ratio] || 1.0) * 4));
+      if (state.source === 'internal' || state.source === 'both') {
+        var pt = getPat();
+        if (pt && pt[0] && pt[0][idx]) duck(when);
+      } else if (state.source === 'clock' && (idx % stepDiv === 0)) {
+        duck(when);
+      }
+    }
+
+    var api = {
+      name: 'AbuSidechain',
+      ratios: ['1/4', '1/8', '1/2'],
+      init: function (params) { if (params) api.update(params); spliceBus(); bindMidiInputs(); return api; },
+      update: function (params) {
+        if (!params || typeof params !== 'object') return;
+        if (typeof params.enabled === 'boolean') state.enabled = params.enabled;
+        if (typeof params.depth === 'number') state.depth = clamp(params.depth, 0, 1);
+        if (typeof params.attackMs === 'number') state.attackMs = clamp(params.attackMs, 1, 100);
+        if (typeof params.releaseMs === 'number') state.releaseMs = clamp(params.releaseMs, 20, 1200);
+        if (DIV_BEATS[params.ratio]) state.ratio = params.ratio;
+        if (['midi', 'internal', 'clock', 'both'].indexOf(params.source) >= 0) state.source = params.source;
+        if (!state.enabled && scGain) {
+          scGain.gain.cancelScheduledValues(scGain.context.currentTime);
+          scGain.gain.setTargetAtTime(1.0, scGain.context.currentTime, 0.02);
+        }
+        restartClock();
+      },
+      noteOn: function (note, vel, when) { if (note === 36 && (vel === undefined || vel > 0)) duck(when); },
+      noteOff: function () {},
+      dispose: function () {
+        clearInterval(clockTimer); clockTimer = 0;
+        if (hookedBus && scGain) {
+          try {
+            var trNode = getTr(), dryNode = getDryB();
+            if (trNode && dryNode) { trNode.disconnect(scGain); scGain.disconnect(dryNode); trNode.connect(dryNode); }
+          } catch (e) {}
+        }
+        hookedBus = false; scGain = null;
+      },
+      trigger: duck,
+      onMidiMessage: handleMidiMessage,
+      onStep: onStepHook,
+      setPulseCallback: function (fn) { onPulse = fn; },
+      computeDivisionMs: computeDivisionMs,
+      computeEnvelopeGain: computeEnvelopeGain,
+      attachIfReady: spliceBus,
+      getState: function () {
+        var p = getP();
+        return Object.assign({}, state, { hooked: hookedBus, divisionMs: computeDivisionMs(state.ratio, p && p.bpm) });
+      }
+    };
+    safeRegister('AbuSidechain', api);
+    return api;
+  })();
+
+  /* ═══════════════════════════════════════════════════════════════════════
+     MODULE 3: AbuSixMachines — 6 Macro Drum Engines + Per-Machine Mixer
+     (inspired by SIX MACHINES concepts: Level, Pan, Drive, Mute/Solo per machine)
+     ═══════════════════════════════════════════════════════════════════════ */
+  var FM_MOD_RATIOS = [
+    { label: '1:1', ratio: 1.0, metal: 0.0, decayScale: 0.7 },
+    { label: '1.41', ratio: 1.414, metal: 0.2, decayScale: 0.85 },
+    { label: '2:1', ratio: 2.0, metal: 0.15, decayScale: 0.9 },
+    { label: 'BELL', ratio: 2.756, metal: 0.45, decayScale: 1.35 },
+    { label: 'RIDE', ratio: 3.51, metal: 0.75, decayScale: 1.8 },
+    { label: 'CRASH', ratio: 5.17, metal: 0.9, decayScale: 2.2 },
+    { label: 'INDUSTRY', ratio: 7.09, metal: 1.0, decayScale: 1.4 }
+  ];
+  function zoneLabel(labels, v) {
+    return labels[Math.min(labels.length - 1, Math.max(0, Math.floor(clamp(v, 0, 0.9999) * labels.length)))];
+  }
+  function mapMacros(machineId, m) {
+    var k1 = clamp(m.k1 !== undefined ? m.k1 : 0.5, 0, 1);
+    var k2 = clamp(m.k2 !== undefined ? m.k2 : 0.5, 0, 1);
+    var k3 = clamp(m.k3 !== undefined ? m.k3 : 0.5, 0, 1);
+    var k4 = clamp(m.k4 !== undefined ? m.k4 : 0.5, 0, 1);
+
+    if (machineId === 'kick') {
+      return {
+        tuneHz: lerp(38, 125, k1 * k1), tuneZone: zoneLabel(['SUB', 'LOW', 'MID', 'HIGH'], k1),
+        bendMult: lerp(1.15, 7.5, Math.pow(k2, 1.35)), bendTime: lerp(0.018, 0.14, k2), bendZone: zoneLabel(['FLAT', 'SYNTAKT', 'DROP', 'SIMMONS'], k2),
+        decaySec: lerp(0.09, 1.25, Math.pow(k3, 1.5)), decayZone: zoneLabel(['SHORT', 'SYNTAKT', 'RING', 'BOOM'], k3),
+        skinClick: lerp(0.04, 0.9, k4), skinDrive: lerp(0.05, 0.85, k4 * k4), skinFreq: lerp(420, 4600, k4), skinZone: zoneLabel(['SOFT', 'SYNTAKT', 'WOOD', 'METAL'], k4)
+      };
+    }
+    if (machineId === 'snare') {
+      return {
+        tuneHz: lerp(120, 320, k1), bodyAmt: lerp(0.2, 1.0, k2), bodyRingQ: lerp(1.5, 10, k2),
+        snapAmt: lerp(0.15, 1.0, k3), snapFilterHz: lerp(1200, 6500, k3), decaySec: lerp(0.08, 0.55, Math.pow(k4, 1.3))
+      };
+    }
+    if (machineId === 'toms') {
+      return {
+        tuneHz: lerp(65, 290, k1), sweepMult: lerp(1.1, 3.6, k2),
+        decaySec: lerp(0.12, 0.9, Math.pow(k3, 1.3)), punch: lerp(0.1, 0.95, k4), toneHz: lerp(500, 3200, k4)
+      };
+    }
+    if (machineId === 'fmDrum') {
+      var modEntry = FM_MOD_RATIOS[Math.min(FM_MOD_RATIOS.length - 1, Math.floor(clamp(k2, 0, 0.9999) * FM_MOD_RATIOS.length))];
+      return {
+        pitchHz: lerp(70, 520, Math.pow(k1, 1.3)), modRatio: modEntry.ratio, modLabel: modEntry.label,
+        metalMix: modEntry.metal, modAmount: lerp(20, 2600, Math.pow(k3, 1.4)),
+        decaySec: lerp(0.07, 1.4, Math.pow(k4, 1.35)) * modEntry.decayScale
+      };
+    }
+    if (machineId === 'hats') {
+      return {
+        baseHz: lerp(2200, 7800, k1), decaySec: lerp(0.025, 0.65, Math.pow(k2, 1.65)),
+        metalAmt: lerp(0.15, 1.0, k3), crispHz: lerp(4200, 12500, k4), crispQ: lerp(0.7, 3.2, k4)
+      };
+    }
+    return {
+      tuneHz: lerp(650, 2400, k1), spreadSec: lerp(0.004, 0.045, k2),
+      roomMix: lerp(0, 0.78, k3), roomDecay: lerp(0.09, 0.6, k3),
+      morph: k4, morphZone: k4 < 0.34 ? 'CLAP' : (k4 < 0.67 ? 'RIM' : 'COWBELL')
+    };
+  }
+
+  var MACHINE_DEFS = [
+    { id: 'kick', label: 'KICK', macros: ['TUNE', 'BEND', 'DECAY', 'SKIN'] },
+    { id: 'snare', label: 'SNARE', macros: ['TUNE', 'BODY', 'SNAP', 'DECAY'] },
+    { id: 'toms', label: 'TOMS', macros: ['TUNE', 'SWEEP', 'DECAY', 'PUNCH'] },
+    { id: 'fmDrum', label: 'FM DRUM', macros: ['PITCH', 'MOD', 'AMOUNT', 'DECAY'] },
+    { id: 'hats', label: 'HATS', macros: ['TUNE', 'DECAY', 'METAL', 'CRISP'] },
+    { id: 'clap', label: 'CLAP', macros: ['TUNE', 'SPREAD', 'ROOM', 'MORPH'] }
+  ];
+
+  var AbuSixMachines = (function () {
+    var baseMacros = {
+      kick:   { k1: 0.32, k2: 0.42, k3: 0.45, k4: 0.36 },
+      snare:  { k1: 0.45, k2: 0.50, k3: 0.65, k4: 0.40 },
+      toms:   { k1: 0.40, k2: 0.48, k3: 0.46, k4: 0.52 },
+      fmDrum: { k1: 0.42, k2: 0.18, k3: 0.55, k4: 0.45 },
+      hats:   { k1: 0.55, k2: 0.25, k3: 0.60, k4: 0.65 },
+      clap:   { k1: 0.50, k2: 0.45, k3: 0.35, k4: 0.12 }
+    };
+    var mixer = {
+      kick:   { level: 0.95, pan: 0.0,  drive: 0.15, mute: false, solo: false },
+      snare:  { level: 0.85, pan: 0.0,  drive: 0.10, mute: false, solo: false },
+      toms:   { level: 0.82, pan: -0.2, drive: 0.08, mute: false, solo: false },
+      fmDrum: { level: 0.78, pan: 0.22, drive: 0.12, mute: false, solo: false },
+      hats:   { level: 0.75, pan: 0.18, drive: 0.05, mute: false, solo: false },
+      clap:   { level: 0.80, pan: -0.15, drive: 0.08, mute: false, solo: false }
+    };
+    var state = { level: 0.85, routeToDrumBus: true, hitCount: 0, lastHit: null };
+    var outGain = null, roomConv = null, strips = {};
+
+    function anySolo() {
+      return Object.keys(mixer).some(function (id) { return mixer[id].solo; });
+    }
+    function isAudible(id) {
+      var mx = mixer[id];
+      if (!mx) return false;
+      if (anySolo()) return mx.solo;
+      return !mx.mute;
+    }
+    function getOut(c) {
+      if (!outGain || outGain.context !== c) {
+        outGain = c.createGain();
+        outGain.gain.value = state.level;
+        roomConv = c.createConvolver();
+        roomConv.buffer = makeGatedIR(c, 0.32);
+        var dest = (state.routeToDrumBus && getDrumBus()) ? getDrumBus() : c.destination;
+        outGain.connect(dest);
+        roomConv.connect(dest);
+        strips = {};
+      }
+      return outGain;
+    }
+    function getStrip(c, id) {
+      var dest = getOut(c);
+      if (strips[id] && strips[id].ctx === c) return strips[id].input;
+      var sh = c.createWaveShaper();
+      sh.curve = makeSoftClipCurve(mixer[id].drive, 256);
+      var pan = c.createStereoPanner();
+      pan.pan.value = mixer[id].pan;
+      var g = c.createGain();
+      g.gain.value = isAudible(id) ? mixer[id].level : 0;
+      sh.connect(pan); pan.connect(g); g.connect(dest);
+      strips[id] = { ctx: c, input: sh, shaper: sh, pan: pan, gain: g };
+      return sh;
+    }
+    function applyStrip(id) {
+      var s = strips[id];
+      if (!s) return;
+      var now = s.ctx.currentTime;
+      s.gain.gain.setTargetAtTime(isAudible(id) ? mixer[id].level : 0, now, 0.015);
+      s.pan.pan.setTargetAtTime(mixer[id].pan, now, 0.015);
+      s.shaper.curve = makeSoftClipCurve(mixer[id].drive, 256);
+    }
+
+    function synthKick(c, dest, t, vel, mp) {
+      var osc = c.createOscillator(); osc.type = 'sine';
+      osc.frequency.setValueAtTime(mp.tuneHz * mp.bendMult, t);
+      osc.frequency.exponentialRampToValueAtTime(Math.max(24, mp.tuneHz), t + mp.bendTime);
+      var sh = c.createWaveShaper(); sh.curve = makeSoftClipCurve(mp.skinDrive, 256);
+      var env = c.createGain();
+      env.gain.setValueAtTime(0.0001, t);
+      env.gain.linearRampToValueAtTime(vel * 0.95, t + 0.003);
+      env.gain.exponentialRampToValueAtTime(0.0001, t + mp.decaySec);
+      osc.connect(sh); sh.connect(env); env.connect(dest);
+      osc.start(t); osc.stop(t + mp.decaySec + 0.03);
+      if (mp.skinClick > 0.02) {
+        var ns = c.createBufferSource(); ns.buffer = ensureNoiseBuffer(c, 0.15);
+        var bp = c.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.setValueAtTime(mp.skinFreq, t); bp.Q.value = 1.6;
+        var cg = c.createGain(); cg.gain.setValueAtTime(vel * mp.skinClick * 0.45, t); cg.gain.exponentialRampToValueAtTime(0.0001, t + 0.022);
+        ns.connect(bp); bp.connect(cg); cg.connect(dest); ns.start(t); ns.stop(t + 0.03);
+      }
+    }
+    function synthSnare(c, dest, t, vel, mp) {
+      var osc = c.createOscillator(); osc.type = 'triangle';
+      osc.frequency.setValueAtTime(mp.tuneHz * 1.45, t); osc.frequency.exponentialRampToValueAtTime(mp.tuneHz, t + 0.04);
+      var bpB = c.createBiquadFilter(); bpB.type = 'bandpass'; bpB.frequency.value = mp.tuneHz * 1.2; bpB.Q.value = mp.bodyRingQ * 0.35;
+      var bg = c.createGain(); bg.gain.setValueAtTime(0.0001, t); bg.gain.linearRampToValueAtTime(vel * mp.bodyAmt * 0.65, t + 0.002); bg.gain.exponentialRampToValueAtTime(0.0001, t + mp.decaySec * 0.72);
+      osc.connect(bpB); bpB.connect(bg); bg.connect(dest); osc.start(t); osc.stop(t + mp.decaySec + 0.03);
+      var ns = c.createBufferSource(); ns.buffer = ensureNoiseBuffer(c, 0.8);
+      var hp = c.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = mp.snapFilterHz * 0.45;
+      var ng = c.createGain(); ng.gain.setValueAtTime(0.0001, t); ng.gain.linearRampToValueAtTime(vel * mp.snapAmt * 0.7, t + 0.002); ng.gain.exponentialRampToValueAtTime(0.0001, t + mp.decaySec);
+      ns.connect(hp); hp.connect(ng); ng.connect(dest); ns.start(t); ns.stop(t + mp.decaySec + 0.03);
+    }
+    function synthToms(c, dest, t, vel, mp) {
+      var osc = c.createOscillator(); osc.type = 'sine';
+      osc.frequency.setValueAtTime(mp.tuneHz * mp.sweepMult, t); osc.frequency.exponentialRampToValueAtTime(Math.max(40, mp.tuneHz), t + 0.085);
+      var lp = c.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = mp.toneHz;
+      var sh = c.createWaveShaper(); sh.curve = makeSoftClipCurve(mp.punch * 0.55, 256);
+      var env = c.createGain(); env.gain.setValueAtTime(0.0001, t); env.gain.linearRampToValueAtTime(vel * 0.85, t + 0.003); env.gain.exponentialRampToValueAtTime(0.0001, t + mp.decaySec);
+      osc.connect(sh); sh.connect(lp); lp.connect(env); env.connect(dest); osc.start(t); osc.stop(t + mp.decaySec + 0.04);
+    }
+    function synthFmDrum(c, dest, t, vel, mp) {
+      var car = c.createOscillator(), mod = c.createOscillator(), modG = c.createGain(), env = c.createGain();
+      car.type = 'sine'; mod.type = 'sine';
+      car.frequency.setValueAtTime(mp.pitchHz, t); mod.frequency.setValueAtTime(mp.pitchHz * mp.modRatio, t);
+      modG.gain.setValueAtTime(mp.modAmount, t); modG.gain.exponentialRampToValueAtTime(0.5, t + mp.decaySec * 0.8);
+      env.gain.setValueAtTime(0.0001, t); env.gain.linearRampToValueAtTime(vel * 0.72, t + 0.002); env.gain.exponentialRampToValueAtTime(0.0001, t + mp.decaySec);
+      mod.connect(modG); modG.connect(car.frequency); car.connect(env); env.connect(dest);
+      if (mp.metalMix > 0.25) {
+        var ns = c.createBufferSource(); ns.buffer = ensureNoiseBuffer(c, Math.min(3, mp.decaySec + 0.2));
+        var hp = c.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = lerp(3500, 7800, mp.metalMix);
+        var mg = c.createGain(); mg.gain.setValueAtTime(vel * mp.metalMix * 0.32, t); mg.gain.exponentialRampToValueAtTime(0.0001, t + mp.decaySec);
+        ns.connect(hp); hp.connect(mg); mg.connect(dest); ns.start(t); ns.stop(t + mp.decaySec + 0.04);
+      }
+      car.start(t); mod.start(t); car.stop(t + mp.decaySec + 0.04); mod.stop(t + mp.decaySec + 0.04);
+    }
+    function synthHats(c, dest, t, vel, mp) {
+      var mix = c.createGain();
+      [1, 1.342, 1.613, 1.926].forEach(function (r) {
+        var o = c.createOscillator(); o.type = 'square'; o.frequency.value = mp.baseHz * r * 0.25;
+        var og = c.createGain(); og.gain.value = (mp.metalAmt * 0.22) / 4;
+        o.connect(og); og.connect(mix); o.start(t); o.stop(t + mp.decaySec + 0.03);
+      });
+      var ns = c.createBufferSource(); ns.buffer = ensureNoiseBuffer(c, 1);
+      var ng = c.createGain(); ng.gain.value = 0.55; ns.connect(ng); ng.connect(mix);
+      var hp = c.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = mp.crispHz * 0.65;
+      var bp = c.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = mp.crispHz; bp.Q.value = mp.crispQ;
+      var env = c.createGain(); env.gain.setValueAtTime(0.0001, t); env.gain.linearRampToValueAtTime(vel * 0.55, t + 0.0015); env.gain.exponentialRampToValueAtTime(0.0001, t + mp.decaySec);
+      mix.connect(hp); hp.connect(bp); bp.connect(env); env.connect(dest); ns.start(t); ns.stop(t + mp.decaySec + 0.03);
+    }
+    function synthClap(c, dest, t, vel, mp) {
+      var out = c.createGain(); out.connect(dest);
+      if (mp.roomMix > 0.02 && roomConv) {
+        var rg = c.createGain(); rg.gain.value = mp.roomMix * 0.55; out.connect(rg); rg.connect(roomConv);
+      }
+      if (mp.morph < 0.34) {
+        for (var i = 0; i < 4; i++) {
+          var ot = t + i * mp.spreadSec, tail = (i === 3) ? 0.14 + mp.roomDecay * 0.45 : 0.025;
+          var ns = c.createBufferSource(); ns.buffer = ensureNoiseBuffer(c, 1);
+          var bp = c.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = mp.tuneHz; bp.Q.value = 1.6;
+          var eg = c.createGain(); eg.gain.setValueAtTime(0.0001, ot); eg.gain.linearRampToValueAtTime(vel * (i === 3 ? 0.72 : 0.48), ot + 0.0015); eg.gain.exponentialRampToValueAtTime(0.0001, ot + tail);
+          ns.connect(bp); bp.connect(eg); eg.connect(out); ns.start(ot); ns.stop(ot + tail + 0.02);
+        }
+      } else if (mp.morph < 0.67) {
+        var o1 = c.createOscillator(), o2 = c.createOscillator();
+        o1.type = 'triangle'; o2.type = 'square';
+        o1.frequency.setValueAtTime(mp.tuneHz * 0.42, t); o2.frequency.setValueAtTime(mp.tuneHz * 1.18, t);
+        var rbp = c.createBiquadFilter(); rbp.type = 'bandpass'; rbp.frequency.value = mp.tuneHz; rbp.Q.value = 4.5;
+        var rg2 = c.createGain(); rg2.gain.setValueAtTime(vel * 0.85, t); rg2.gain.exponentialRampToValueAtTime(0.0001, t + 0.065);
+        o1.connect(rbp); o2.connect(rbp); rbp.connect(rg2); rg2.connect(out);
+        o1.start(t); o2.start(t); o1.stop(t + 0.08); o2.stop(t + 0.08);
+      } else {
+        var c1 = c.createOscillator(), c2 = c.createOscillator(); c1.type = 'square'; c2.type = 'square';
+        var cb = clamp(mp.tuneHz * 0.42, 340, 900);
+        c1.frequency.value = cb; c2.frequency.value = cb * 1.482;
+        var cbp = c.createBiquadFilter(); cbp.type = 'bandpass'; cbp.frequency.value = cb * 1.6; cbp.Q.value = 2.8;
+        var cg = c.createGain(); cg.gain.setValueAtTime(vel * 0.65, t); cg.gain.exponentialRampToValueAtTime(0.0001, t + 0.18 + mp.roomDecay * 0.4);
+        c1.connect(cbp); c2.connect(cbp); cbp.connect(cg); cg.connect(out);
+        c1.start(t); c2.start(t); c1.stop(t + 0.65); c2.stop(t + 0.65);
+      }
+    }
+
+    function triggerMachine(id, vel, when, lockOverrides) {
+      var def = baseMacros[id];
+      if (!def) return null;
+      var effective = Object.assign({}, def);
+      if (lockOverrides && typeof lockOverrides === 'object') {
+        ['k1', 'k2', 'k3', 'k4'].forEach(function (k) {
+          if (typeof lockOverrides[k] === 'number') effective[k] = clamp(lockOverrides[k], 0, 1);
+        });
+      }
+      var mapped = mapMacros(id, effective);
+      state.hitCount++;
+      state.lastHit = { id: id, vel: vel, effective: effective, mapped: mapped };
+      if (!isAudible(id)) return mapped;
+      var c = getCtx();
+      if (!c) return mapped;
+      var dest = getStrip(c, id);
+      var t = Math.max(c.currentTime, typeof when === 'number' ? when : c.currentTime);
+      var v = clamp(vel === undefined ? 0.85 : vel, 0.05, 1.0);
+      if (id === 'kick') synthKick(c, dest, t, v, mapped);
+      else if (id === 'snare') synthSnare(c, dest, t, v, mapped);
+      else if (id === 'toms') synthToms(c, dest, t, v, mapped);
+      else if (id === 'fmDrum') synthFmDrum(c, dest, t, v, mapped);
+      else if (id === 'hats') synthHats(c, dest, t, v, mapped);
+      else if (id === 'clap') synthClap(c, dest, t, v, mapped);
+      // Feed gated reverb when active
+      if (AbuPerfFX.getState().amounts.gatedReverb > 0.001) AbuPerfFX.triggerGate(t);
+      return mapped;
+    }
+
+    var NOTE_MAP = { 36: 'kick', 38: 'snare', 45: 'toms', 49: 'fmDrum', 42: 'hats', 39: 'clap' };
+    var api = {
+      name: 'AbuSixMachines',
+      defs: MACHINE_DEFS,
+      fmRatios: FM_MOD_RATIOS,
+      init: function (params) { if (params) api.update(params); return api; },
+      update: function (params) {
+        if (!params || typeof params !== 'object') return;
+        if (typeof params.level === 'number') {
+          state.level = clamp(params.level, 0, 1.5);
+          if (outGain) outGain.gain.setTargetAtTime(state.level, outGain.context.currentTime, 0.02);
+        }
+        if (params.macros) {
+          Object.keys(params.macros).forEach(function (id) {
+            if (!baseMacros[id]) return;
+            ['k1', 'k2', 'k3', 'k4'].forEach(function (k) {
+              if (typeof params.macros[id][k] === 'number') baseMacros[id][k] = clamp(params.macros[id][k], 0, 1);
+            });
+          });
+        }
+        if (params.mixer) {
+          Object.keys(params.mixer).forEach(function (id) { if (mixer[id]) api.setMixer(id, params.mixer[id]); });
+        }
+      },
+      noteOn: function (note, vel, when) {
+        var id = typeof note === 'string' ? note : NOTE_MAP[note];
+        if (id) triggerMachine(id, vel, when);
+      },
+      noteOff: function () {},
+      dispose: function () {
+        if (outGain) try { outGain.disconnect(); } catch (e) {}
+        if (roomConv) try { roomConv.disconnect(); } catch (e) {}
+        outGain = null; roomConv = null; strips = {};
+      },
+      setMacro: function (id, key, val) {
+        if (!baseMacros[id] || ['k1', 'k2', 'k3', 'k4'].indexOf(key) === -1) return;
+        baseMacros[id][key] = clamp(+val || 0, 0, 1);
+      },
+      getMacros: function (id) { return baseMacros[id] ? Object.assign({}, baseMacros[id]) : null; },
+      getAllMacros: function () {
+        var copy = {};
+        Object.keys(baseMacros).forEach(function (id) { copy[id] = Object.assign({}, baseMacros[id]); });
+        return copy;
+      },
+      setMixer: function (id, patch) {
+        var mx = mixer[id];
+        if (!mx || !patch) return;
+        if (typeof patch.level === 'number') mx.level = clamp(patch.level, 0, 1.5);
+        if (typeof patch.pan === 'number') mx.pan = clamp(patch.pan, -1, 1);
+        if (typeof patch.drive === 'number') mx.drive = clamp(patch.drive, 0, 1);
+        if (typeof patch.mute === 'boolean') mx.mute = patch.mute;
+        if (typeof patch.solo === 'boolean') mx.solo = patch.solo;
+        Object.keys(mixer).forEach(applyStrip);
+      },
+      getMixer: function (id) { return mixer[id] ? Object.assign({}, mixer[id]) : null; },
+      randomizeSweetspot: function (id) {
+        if (!baseMacros[id]) return null;
+        ['k1', 'k2', 'k3', 'k4'].forEach(function (k) {
+          baseMacros[id][k] = +(0.18 + Math.random() * 0.66).toFixed(2);
+        });
+        return api.getMacros(id);
+      },
+      mapMacros: mapMacros,
+      trigger: triggerMachine,
+      getState: function () { return Object.assign({}, state); }
+    };
+    safeRegister('AbuSixMachines', api);
+    return api;
+  })();
+
+  /* ═══════════════════════════════════════════════════════════════════════
+     MODULE 4: AbuLadderZDF — 4-Pole 24 dB/oct Zero-Delay-Feedback Ladder
+     (inspired by PROBLEM 6 concepts)
+     ═══════════════════════════════════════════════════════════════════════ */
+  function createLadderCore(sampleRate) {
+    var sr = Math.max(8000, sampleRate || 44100);
+    var s1 = 0, s2 = 0, s3 = 0, s4 = 0;
+    function reset() { s1 = s2 = s3 = s4 = 0; }
+    function processSample(x, cutoffHz, res127, drive, bassComp) {
+      var fc = cutoffHz < 20 ? 20 : (cutoffHz > sr * 0.45 ? sr * 0.45 : cutoffHz);
+      var g = Math.tan(Math.PI * fc / sr);
+      if (g > 1.5) g = 1.5;
+      var r = res127 < 0 ? 0 : (res127 > 127 ? 127 : res127);
+      var k = r <= 115 ? (r / 115) * 4.02 : 4.02 + ((r - 115) / 12) * 0.83;
+      var comp = (bassComp === undefined ? 0.42 : bassComp);
+      var inputScaled = x * (1 + k * comp * 0.30) * (1 + (drive || 0.15) * 2.0);
+      var G = g / (1 + g), G2 = G * G, G3 = G2 * G, G4 = G3 * G;
+      var S = G3 * s1 + G2 * s2 + G * s3 + s4;
+      var u = Math.tanh((inputScaled - k * S) / (1 + k * G4));
+      var v1 = (u - s1) * G; var y1 = v1 + s1; s1 = y1 + v1;
+      var v2 = (y1 - s2) * G; var y2 = v2 + s2; s2 = y2 + v2;
+      var v3 = (y2 - s3) * G; var y3 = v3 + s3; s3 = y3 + v3;
+      var v4 = (y3 - s4) * G; var y4 = v4 + s4; s4 = y4 + v4;
+      if (!isFinite(y4)) { reset(); return 0; }
+      return y4;
+    }
+    return { processSample: processSample, reset: reset };
+  }
+
+  var LADDER_WORKLET_SRC = [
+    'class AbuLadderZdfProcessor extends AudioWorkletProcessor {',
+    '  static get parameterDescriptors() {',
+    '    return [',
+    '      { name: "cutoff", defaultValue: 1800, minValue: 20, maxValue: 20000, automationRate: "a-rate" },',
+    '      { name: "resonance", defaultValue: 24, minValue: 0, maxValue: 127, automationRate: "a-rate" },',
+    '      { name: "drive", defaultValue: 0.2, minValue: 0, maxValue: 1, automationRate: "k-rate" },',
+    '      { name: "bassComp", defaultValue: 0.42, minValue: 0, maxValue: 1, automationRate: "k-rate" }',
+    '    ];',
+    '  }',
+    '  constructor() { super(); this.st = [ [0,0,0,0], [0,0,0,0] ]; }',
+    '  process(inputs, outputs, parameters) {',
+    '    const inp = inputs[0], out = outputs[0];',
+    '    if (!out || !out.length) return true;',
+    '    const cutArr = parameters.cutoff, resArr = parameters.resonance;',
+    '    const drive = parameters.drive[0], comp = parameters.bassComp[0], sr = sampleRate;',
+    '    for (let ch = 0; ch < out.length; ch++) {',
+    '      const oCh = out[ch];',
+    '      const iCh = (inp && inp[ch]) ? inp[ch] : (inp && inp[0] ? inp[0] : null);',
+    '      const s = this.st[ch] || (this.st[ch] = [0,0,0,0]);',
+    '      for (let i = 0; i < oCh.length; i++) {',
+    '        const x = iCh ? iCh[i] : 0;',
+    '        let fc = cutArr.length > 1 ? cutArr[i] : cutArr[0];',
+    '        if (fc < 20) fc = 20; else if (fc > sr * 0.45) fc = sr * 0.45;',
+    '        const g = Math.min(1.5, Math.tan(Math.PI * fc / sr));',
+    '        let r = resArr.length > 1 ? resArr[i] : resArr[0];',
+    '        if (r < 0) r = 0; else if (r > 127) r = 127;',
+    '        const k = r <= 115 ? (r / 115) * 4.02 : 4.02 + ((r - 115) / 12) * 0.83;',
+    '        const inS = x * (1 + k * comp * 0.30) * (1 + drive * 2.0);',
+    '        const G = g / (1 + g), G2 = G * G, G3 = G2 * G, G4 = G3 * G;',
+    '        const S = G3 * s[0] + G2 * s[1] + G * s[2] + s[3];',
+    '        const u = Math.tanh((inS - k * S) / (1 + k * G4));',
+    '        const v1 = (u - s[0]) * G; const y1 = v1 + s[0]; s[0] = y1 + v1;',
+    '        const v2 = (y1 - s[1]) * G; const y2 = v2 + s[1]; s[1] = y2 + v2;',
+    '        const v3 = (y2 - s[2]) * G; const y3 = v3 + s[2]; s[2] = y3 + v3;',
+    '        const v4 = (y3 - s[3]) * G; const y4 = v4 + s[3]; s[3] = y4 + v4;',
+    '        oCh[i] = Number.isFinite(y4) ? y4 : ((s[0]=s[1]=s[2]=s[3]=0), 0);',
+    '      }',
+    '    }',
+    '    return true;',
+    '  }',
+    '}',
+    'registerProcessor("abu-ladder-zdf", AbuLadderZdfProcessor);'
+  ].join('\n');
+
+  var AbuLadderZDF = (function () {
+    var state = { enabled: false, cutoff: 1800, resonance: 24, drive: 0.2, bassComp: 0.42, status: 'idle' };
+    var node = null, wrap = null, hooked = false, loading = false, onStatus = null;
+    function setStatus(s) { state.status = s; if (typeof onStatus === 'function') try { onStatus(s); } catch (e) {} }
+
+    async function loadAndAttach() {
+      var c = getCtx(), gDry = W.ABU_GDRY, pre = W.ABU_PRE;
+      if (!c || !gDry || !pre || hooked || loading) return false;
+      if (!c.audioWorklet || typeof AudioWorkletNode === 'undefined') { setStatus('unsupported'); return false; }
+      loading = true; setStatus('loading');
+      try {
+        var blob = new Blob([LADDER_WORKLET_SRC], { type: 'application/javascript' });
+        var url = URL.createObjectURL(blob);
+        try { await c.audioWorklet.addModule(url); } finally { URL.revokeObjectURL(url); }
+        node = new AudioWorkletNode(c, 'abu-ladder-zdf', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [2] });
+        var inG = c.createGain(), dryG = c.createGain(), wetG = c.createGain(), outG = c.createGain();
+        dryG.gain.value = state.enabled ? 0 : 1;
+        wetG.gain.value = state.enabled ? 1 : 0;
+        // Splice cleanly between ABU_GDRY and ABU_PRE (never touches dl/conv/chG sends or v27spat!)
+        gDry.disconnect(pre);
+        gDry.connect(inG);
+        inG.connect(dryG); dryG.connect(outG);
+        inG.connect(node); node.connect(wetG); wetG.connect(outG);
+        outG.connect(pre);
+        wrap = { inG: inG, dryG: dryG, wetG: wetG, outG: outG };
+        hooked = true;
+        setStatus('ready');
+        applyParams();
+        return true;
+      } catch (e) {
+        setStatus('error: ' + (e && e.message || e));
+        return false;
+      } finally { loading = false; }
+    }
+    function applyParams() {
+      if (!node || !wrap) return;
+      var now = node.context.currentTime;
+      wrap.dryG.gain.setTargetAtTime(state.enabled ? 0 : 1, now, 0.02);
+      wrap.wetG.gain.setTargetAtTime(state.enabled ? 1 : 0, now, 0.02);
+      node.parameters.get('cutoff').setTargetAtTime(state.cutoff, now, 0.015);
+      node.parameters.get('resonance').setTargetAtTime(state.resonance, now, 0.015);
+      node.parameters.get('drive').setTargetAtTime(state.drive, now, 0.02);
+      node.parameters.get('bassComp').setTargetAtTime(state.bassComp, now, 0.02);
+    }
+
+    var api = {
+      name: 'AbuLadderZDF',
+      workletName: 'abu-ladder-zdf',
+      workletSource: LADDER_WORKLET_SRC,
+      createCore: createLadderCore,
+      init: function (params) { if (params) api.update(params); if (state.enabled) loadAndAttach(); return api; },
+      update: function (params) {
+        if (!params || typeof params !== 'object') return;
+        if (typeof params.enabled === 'boolean') state.enabled = params.enabled;
+        if (typeof params.cutoff === 'number') state.cutoff = clamp(params.cutoff, 20, 20000);
+        if (typeof params.resonance === 'number') state.resonance = clamp(params.resonance, 0, 127);
+        if (typeof params.drive === 'number') state.drive = clamp(params.drive, 0, 1);
+        if (typeof params.bassComp === 'number') state.bassComp = clamp(params.bassComp, 0, 1);
+        if (state.enabled && !hooked) loadAndAttach();
+        applyParams();
+      },
+      noteOn: function () {},
+      noteOff: function () {},
+      dispose: function () {
+        if (wrap && hooked) {
+          try {
+            var gDry = W.ABU_GDRY, pre = W.ABU_PRE;
+            if (gDry && pre) { gDry.disconnect(wrap.inG); wrap.outG.disconnect(pre); gDry.connect(pre); }
+          } catch (e) {}
+        }
+        hooked = false; node = null; wrap = null; setStatus('idle');
+      },
+      attach: loadAndAttach,
+      setStatusCallback: function (fn) { onStatus = fn; },
+      getState: function () { return Object.assign({}, state, { hooked: hooked }); }
+    };
+    safeRegister('AbuLadderZDF', api);
+    return api;
+  })();
+
+  /* ═══════════════════════════════════════════════════════════════════════
+     MODULE 5: AbuVoiceChar — Deterministic 8×8 Per-Voice Offset Matrix
+     (inspired by PROBLEM 6 concepts; exact 0 column means; VINTAGE scaler)
+     ═══════════════════════════════════════════════════════════════════════ */
+  var VC_COLS = ['tuning', 'drift', 'cutoff', 'resonance', 'envTime', 'level', 'pulseWidth', 'shape'];
+  var VC_MATRIX = [
+    [  0.70, -0.35,  0.45, -0.25,  0.15, -0.50,  0.30, -0.40 ],
+    [ -0.55,  0.60, -0.30,  0.50, -0.40,  0.20, -0.45,  0.35 ],
+    [  0.25, -0.60, -0.55,  0.35,  0.65, -0.25,  0.15,  0.50 ],
+    [ -0.40,  0.20,  0.65, -0.55, -0.20,  0.55, -0.35, -0.15 ],
+    [  0.50,  0.45, -0.20, -0.40,  0.35,  0.40, -0.60,  0.25 ],
+    [ -0.65, -0.15,  0.30,  0.60, -0.50,  0.30,  0.55, -0.55 ],
+    [  0.35,  0.50,  0.10,  0.20, -0.55, -0.60,  0.45,  0.45 ],
+    [ -0.20, -0.65, -0.45, -0.45,  0.50, -0.10, -0.05, -0.45 ]
+  ];
+  var VC_SCALES = {
+    tuning: 14, drift: 0.35, cutoff: 0.14, resonance: 1.6,
+    envTime: 0.18, level: 0.08, pulseWidth: 0.12, shape: 0.14
+  };
+
+  var AbuVoiceChar = (function () {
+    var state = { vintage: 0.0, voiceCounter: 0, lastVoiceIdx: 0 };
+    var savedStack = [];
+
+    function getVoiceOffsets(voiceIndex, vintageOverride) {
+      var v = clamp(vintageOverride !== undefined ? vintageOverride : state.vintage, 0, 1);
+      var idx = ((voiceIndex % VC_MATRIX.length) + VC_MATRIX.length) % VC_MATRIX.length;
+      var row = VC_MATRIX[idx];
+      var out = { voiceIndex: idx, vintage: v };
+      for (var i = 0; i < VC_COLS.length; i++) out[VC_COLS[i]] = (row[i] * VC_SCALES[VC_COLS[i]] * v) || 0;
+      return out;
+    }
+    function beforeNoteOn(ctxObj) {
+      if (state.vintage <= 0.0001) return;
+      var p = getP();
+      if (!p || !ctxObj || !ctxObj.args) return;
+      var idx = state.voiceCounter++ % VC_MATRIX.length;
+      state.lastVoiceIdx = idx;
+      var off = getVoiceOffsets(idx, state.vintage);
+      savedStack.push({
+        det: p.det, cut: p.cut, res: p.res,
+        a: p.a, d: p.d, r: p.r, fa: p.fa, fd: p.fd, fr: p.fr,
+        l1p: p.l1p, fenv: p.fenv, mix2: p.mix2,
+        vv: (W.V27 && typeof W.V27.vv === 'number') ? W.V27.vv : null,
+        pw: W.__V485_PW
+      });
+      ctxObj.args[1] = (ctxObj.args[1] || 0) + off.tuning;
+      p.det = (p.det || 0) + off.tuning * 0.35;
+      p.cut = clamp((p.cut || 1800) * (1 + off.cutoff), 60, 18000);
+      p.res = clamp((p.res || 1) + off.resonance, 0.1, 22);
+      var envMul = Math.max(0.45, 1 + off.envTime);
+      p.a = Math.max(0.001, (p.a || 0.01) * envMul);
+      p.d = Math.max(0.01, (p.d || 0.3) * envMul);
+      p.r = Math.max(0.01, (p.r || 0.4) * envMul);
+      p.fa = Math.max(0.001, (p.fa || 0.01) * envMul);
+      p.fd = Math.max(0.01, (p.fd || 0.3) * envMul);
+      p.fr = Math.max(0.01, (p.fr || 0.4) * envMul);
+      p.l1p = clamp((p.l1p || 0) + Math.abs(off.drift) * 6, 0, 100);
+      p.fenv = clamp((p.fenv || 0) * (1 + off.shape), 0, 12000);
+      p.mix2 = clamp((p.mix2 || 0.5) + off.shape * 0.5, 0, 1);
+      W.__V485_PW = clamp(0.5 + off.pulseWidth, 0.05, 0.95);
+      if (savedStack[savedStack.length - 1].vv !== null && W.V27) {
+        W.V27.vv = clamp(savedStack[savedStack.length - 1].vv * (1 + off.level), 0.1, 2.0);
+      }
+    }
+    function afterNoteOn() {
+      var snap = savedStack.pop(), p = getP();
+      if (!snap || !p) return;
+      p.det = snap.det; p.cut = snap.cut; p.res = snap.res;
+      p.a = snap.a; p.d = snap.d; p.r = snap.r;
+      p.fa = snap.fa; p.fd = snap.fd; p.fr = snap.fr;
+      p.l1p = snap.l1p; p.fenv = snap.fenv; p.mix2 = snap.mix2;
+      W.__V485_PW = snap.pw;
+      if (snap.vv !== null && W.V27) W.V27.vv = snap.vv;
+    }
+
+    var api = {
+      name: 'AbuVoiceChar',
+      columns: VC_COLS.slice(),
+      matrix: VC_MATRIX,
+      scales: VC_SCALES,
+      init: function (params) { if (params) api.update(params); return api; },
+      update: function (params) { if (params && typeof params.vintage === 'number') state.vintage = clamp(params.vintage, 0, 1); },
+      noteOn: function () { return getVoiceOffsets(state.voiceCounter++, state.vintage); },
+      noteOff: function () {},
+      dispose: function () { savedStack.length = 0; state.vintage = 0; },
+      getVoiceOffsets: getVoiceOffsets,
+      beforeNoteOn: beforeNoteOn,
+      afterNoteOn: afterNoteOn,
+      columnMeans: function () {
+        var means = {};
+        for (var c = 0; c < VC_COLS.length; c++) {
+          var sum = 0;
+          for (var r = 0; r < VC_MATRIX.length; r++) sum += VC_MATRIX[r][c];
+          means[VC_COLS[c]] = sum / VC_MATRIX.length;
+        }
+        return means;
+      },
+      getState: function () { return Object.assign({}, state); }
+    };
+    safeRegister('AbuVoiceChar', api);
+    return api;
+  })();
+
+  /* ═══════════════════════════════════════════════════════════════════════
+     MODULE 6: AbuPLockSeq — 6-Track × 16/32-Step P-Lock Sequencer
+     (inspired by SIX MACHINES concepts: active, accent, locks{k1..k4}, cond, retrig)
+     ═══════════════════════════════════════════════════════════════════════ */
+  var AbuPLockSeq = (function () {
+    var TRACK_IDS = ['kick', 'snare', 'toms', 'fmDrum', 'hats', 'clap'];
+    var MAX_STEPS = 32;
+    var CONDS = ['100%', '75%', '50%', '25%', '1:2', '2:2'];
+
+    function makeEmptyStep() { return { active: false, accent: false, locks: {}, cond: '100%', retrig: 1 }; }
+    var grid = {};
+    TRACK_IDS.forEach(function (id) { grid[id] = Array.from({ length: MAX_STEPS }, makeEmptyStep); });
+
+    // Starter groove (only plays when enabled)
+    [0, 4, 8, 12, 16, 20, 24, 28].forEach(function (s) { grid.kick[s].active = true; });
+    grid.kick[4].locks = { k2: 0.72 };
+    grid.kick[28].locks = { k1: 0.65, k3: 0.25 };
+    [4, 12, 20, 28].forEach(function (s) { grid.snare[s].active = true; });
+    [2, 6, 10, 14, 18, 22, 26, 30].forEach(function (s) { grid.hats[s].active = true; });
+    grid.hats[14].locks = { k2: 0.72, k1: 0.75 };
+    grid.hats[30].retrig = 2;
+    grid.clap[12].active = true; grid.clap[28].active = true;
+    grid.fmDrum[10].active = true; grid.fmDrum[10].locks = { k2: 0.55, k3: 0.8 };
+    grid.fmDrum[26].active = true; grid.fmDrum[26].cond = '1:2';
+
+    var state = { enabled: false, length: 16, page: 0, cycleCount: 0, currentStep: -1, lastAbs: -1, selectedTrack: 'kick', selectedStep: 0, onUiStep: null };
+
+    function evalCondition(cond, cycle) {
+      if (!cond || cond === '100%') return true;
+      if (cond === '1:2') return (cycle % 2) === 0;
+      if (cond === '2:2') return (cycle % 2) === 1;
+      if (cond === '75%') return Math.random() < 0.75;
+      if (cond === '50%') return Math.random() < 0.5;
+      if (cond === '25%') return Math.random() < 0.25;
+      return true;
+    }
+    function getStepRef(trackId, idx) {
+      return grid[trackId] && grid[trackId][((idx % MAX_STEPS) + MAX_STEPS) % MAX_STEPS];
+    }
+    function onStep(s, when) {
+      var prevMod = state.lastAbs % state.length;
+      if (state.lastAbs >= 0 && (s & 15) === 0 && state.length === 16) state.cycleCount++;
+      else if (state.length === 32 && prevMod === 31) state.cycleCount++;
+      state.lastAbs = (state.lastAbs + 1) % state.length;
+      var idx = state.length === 32 ? state.lastAbs : (s & 15);
+      state.currentStep = idx;
+      if (!state.enabled) return;
+
+      var p = getP();
+      var stepSec = (60 / clamp((p && p.bpm) ? p.bpm : 96, 40, 240)) / 4;
+      TRACK_IDS.forEach(function (id) {
+        var st = grid[id][idx];
+        if (!st || !st.active) return;
+        if (!evalCondition(st.cond, state.cycleCount)) return;
+        var vel = st.accent ? 1.0 : 0.76;
+        var reps = clamp(st.retrig || 1, 1, 4);
+        for (var r = 0; r < reps; r++) {
+          var t = (typeof when === 'number' ? when : 0) + (r * (stepSec / reps));
+          AbuSixMachines.trigger(id, r === 0 ? vel : vel * 0.82, t, st.locks);
+        }
+        if (id === 'kick' && AbuSidechain.getState().enabled) AbuSidechain.trigger(when);
+      });
+      if (typeof state.onUiStep === 'function') try { state.onUiStep(idx); } catch (e) {}
+    }
+
+    var api = {
+      name: 'AbuPLockSeq',
+      tracks: TRACK_IDS.slice(),
+      conditions: CONDS.slice(),
+      maxSteps: MAX_STEPS,
+      init: function (params) { if (params) api.update(params); return api; },
+      update: function (params) {
+        if (!params || typeof params !== 'object') return;
+        if (typeof params.enabled === 'boolean') state.enabled = params.enabled;
+        if (params.length === 16 || params.length === 32) { state.length = params.length; state.lastAbs = -1; }
+        if (params.page === 0 || params.page === 1) state.page = params.page;
+        if (params.selectedTrack && grid[params.selectedTrack]) state.selectedTrack = params.selectedTrack;
+        if (typeof params.selectedStep === 'number') state.selectedStep = clamp(Math.round(params.selectedStep), 0, MAX_STEPS - 1);
+      },
+      noteOn: function (note, vel, when) { if (typeof note === 'number') onStep(note, when); },
+      noteOff: function () {},
+      dispose: function () { state.enabled = false; state.currentStep = -1; state.lastAbs = -1; },
+      getStep: function (trackId, idx) {
+        var st = getStepRef(trackId, idx);
+        return st ? { active: st.active, accent: st.accent, locks: Object.assign({}, st.locks), cond: st.cond || '100%', retrig: st.retrig || 1 } : null;
+      },
+      setStep: function (trackId, idx, patch) {
+        var st = getStepRef(trackId, idx);
+        if (!st || !patch) return;
+        if (typeof patch.active === 'boolean') st.active = patch.active;
+        if (typeof patch.accent === 'boolean') st.accent = patch.accent;
+        if (CONDS.indexOf(patch.cond) >= 0) st.cond = patch.cond;
+        if (typeof patch.retrig === 'number') st.retrig = clamp(Math.round(patch.retrig), 1, 4);
+        if (patch.locks && typeof patch.locks === 'object') {
+          st.locks = {};
+          ['k1', 'k2', 'k3', 'k4'].forEach(function (k) {
+            if (typeof patch.locks[k] === 'number') st.locks[k] = clamp(patch.locks[k], 0, 1);
+          });
+        }
+      },
+      toggleStep: function (trackId, idx) {
+        var st = getStepRef(trackId, idx);
+        if (!st) return false;
+        st.active = !st.active;
+        return st.active;
+      },
+      setLock: function (trackId, idx, key, val) {
+        var st = getStepRef(trackId, idx);
+        if (!st || ['k1', 'k2', 'k3', 'k4'].indexOf(key) === -1) return;
+        if (val === null || val === undefined || Number.isNaN(+val)) delete st.locks[key];
+        else st.locks[key] = clamp(+val, 0, 1);
+      },
+      clearLocks: function (trackId, idx) { var st = getStepRef(trackId, idx); if (st) st.locks = {}; },
+      clearTrack: function (trackId) {
+        if (!grid[trackId]) return;
+        grid[trackId] = Array.from({ length: MAX_STEPS }, makeEmptyStep);
+      },
+      copyPage1To2: function () {
+        TRACK_IDS.forEach(function (id) {
+          for (var i = 0; i < 16; i++) {
+            var s = grid[id][i];
+            grid[id][i + 16] = { active: s.active, accent: s.accent, locks: Object.assign({}, s.locks), cond: s.cond, retrig: s.retrig };
+          }
+        });
+      },
+      onStep: onStep,
+      setUiStepCallback: function (fn) { state.onUiStep = fn; },
+      getState: function () { return Object.assign({}, state); }
+    };
+    safeRegister('AbuPLockSeq', api);
+    return api;
+  })();
+
+  /* ═══════════════════════════════════════════════════════════════════════
+     GROK MODES & MAQAM HELPER (non-destructive SC extension + formatter)
+     ═══════════════════════════════════════════════════════════════════════ */
+  var GROK_SCALES = {
+    rast:     { group: 'عربية', name: 'راست',    intervals: [0, 2, 3.5, 5, 7, 9, 10.5] },
+    bayati:   { group: 'عربية', name: 'بياتي',   intervals: [0, 1.5, 3, 5, 7, 8, 10] },
+    hijaz:    { group: 'عربية', name: 'حجاز',    intervals: [0, 1, 4, 5, 7, 8, 10] },
+    sikah:    { group: 'عربية', name: 'سيكاه',   intervals: [0, 1.5, 3.5, 5.5, 7, 8.5, 10.5] },
+    saba:     { group: 'عربية', name: 'صبا',     intervals: [0, 1.5, 3, 4, 7, 8, 10] },
+    nahawand: { group: 'عربية', name: 'نهوند',   intervals: [0, 2, 3, 5, 7, 8, 11] },
+    ajam:     { group: 'عربية', name: 'عجم',     intervals: [0, 2, 4, 5, 7, 9, 11] },
+    kurd:     { group: 'عربية', name: 'كرد',     intervals: [0, 1, 3, 5, 7, 8, 10] },
+    major:    { group: 'عالمية', name: 'Major',  intervals: [0, 2, 4, 5, 7, 9, 11] },
+    minor:    { group: 'عالمية', name: 'Minor',  intervals: [0, 2, 3, 5, 7, 8, 10] },
+    pent_maj: { group: 'عالمية', name: 'Pentatonic', intervals: [0, 2, 4, 7, 9] },
+    chromatic:{ group: 'عالمية', name: 'Chromatic',  intervals: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] }
+  };
+  var NAMES_W = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+  var NAMES_AR = ['دو', 'دو#', 'ري', 'ري#', 'مي', 'فا', 'فا#', 'صول', 'صول#', 'لا', 'لا#', 'سي'];
+
+  var AbuGrokModes = {
+    scales: GROK_SCALES,
+    formatNote: function (mf) {
+      var oct = Math.floor(mf / 12) - 1;
+      var semi = ((mf % 12) + 12) % 12;
+      var bi = Math.floor(semi), frac = semi - bi;
+      if (Math.abs(frac - 0.5) < 0.05) {
+        var ni = (bi + 1) % 12;
+        return { w: NAMES_W[ni] + '½♭' + oct, ar: NAMES_AR[ni] + ' نص', quarter: true };
+      }
+      return { w: NAMES_W[bi] + oct, ar: NAMES_AR[bi], quarter: false };
+    },
+    injectNonDestructive: function () {
+      var sc = getSC(), sel = D.getElementById('scale'), sn = D.getElementById('snSc');
+      if (!sc || !sel || D.getElementById('v485grokgrp')) return false;
+      var variantName = 'سيكاه (Grok · 550¢)';
+      var variantCents = [0, 150, 350, 550, 700, 850, 1050];
+      if (!sc[variantName]) sc[variantName] = variantCents;
+      var g = D.createElement('optgroup');
+      g.id = 'v485grokgrp'; g.label = 'مقامات (مرجع Grok)';
+      g.appendChild(new Option(variantName, variantName));
+      sel.appendChild(g);
+      if (sn) sn.appendChild(new Option('ثبّت على: ' + variantName, variantName));
+      return true;
+    }
+  };
+  safeRegister('AbuGrokModes', AbuGrokModes);
+
+  /* ═══════════════════════════════════════════════════════════════════════
+     ORCHESTRATION: Hooks cleanly into AbuHooks without touching init()
+     ═══════════════════════════════════════════════════════════════════════ */
+  function installHooks() {
+    if (!W.AbuHooks || typeof W.AbuHooks.add !== 'function') return false;
+    var H = W.AbuHooks.H || {};
+    if (!H.step) H.step = [];
+    W.AbuHooks.add('noteOn', 'v486_voice_char', 50, {
+      pre: function (c) { AbuVoiceChar.beforeNoteOn(c); },
+      post: function () { AbuVoiceChar.afterNoteOn(); }
+    });
+    W.AbuHooks.add('noteOn', 'v486_perf_fx', 55, {
+      pre: function (c) { AbuPerfFX.noteOn(c.args && c.args[1], 1); }
+    });
+    W.AbuHooks.add('step', 'v486_sidechain_plock', 15, {
+      pre: function (c) {
+        var s = c.args && c.args[0], when = c.args && c.args[1];
+        AbuSidechain.onStep(s, when);
+        AbuPLockSeq.onStep(s, when);
+      }
+    });
+    var iv = setInterval(function () {
+      if (!getCtx()) return;
+      AbuPerfFX.attachIfReady();
+      AbuSidechain.attachIfReady();
+      if (AbuPerfFX.getState().hooked && AbuSidechain.getState().hooked) clearInterval(iv);
+    }, 600);
+    return true;
+  }
+
+  /* ═══════════════════════════════════════════════════════════════════════
+     UI PANELS (#p-play badge, #p-fx rack, #p-beat Six Machines + 16/32 P-Lock)
+     ═══════════════════════════════════════════════════════════════════════ */
+  function el(tag, attrs, text) {
+    var e = D.createElement(tag);
+    if (attrs) Object.keys(attrs).forEach(function (k) {
+      if (k === 'style') e.style.cssText = attrs[k];
+      else if (k === 'className') e.className = attrs[k];
+      else e.setAttribute(k, attrs[k]);
+    });
+    if (text !== undefined) e.textContent = text;
+    return e;
+  }
+
+  function buildPlayScaleBadge() {
+    var host = D.getElementById('p-play'), sel = D.getElementById('scale');
+    if (!host || !sel || D.getElementById('v486_scale_info')) return;
+    var bar = el('div', {
+      id: 'v486_scale_info',
+      style: 'margin:6px 0;padding:6px 10px;border:1px solid var(--line,#333);border-radius:10px;font-size:11px;display:flex;flex-wrap:wrap;gap:6px;align-items:center;opacity:.9'
+    });
+    function render() {
+      var sc = getSC(), name = sel.value, deg = sc && sc[name];
+      if (!deg) { bar.textContent = '🎹 ' + name + ' · Chromatic (12 demi-tons)'; return; }
+      var qCount = deg.filter(function (c) { return Math.abs((c % 100) - 50) < 12; }).length;
+      var rootVal = (typeof root !== 'undefined' ? root : 0);
+      var labels = deg.slice(0, 7).map(function (c) {
+        var f = AbuGrokModes.formatNote(60 + rootVal + c / 100);
+        return f.ar + (f.quarter ? '·½♭' : '');
+      }).join(' — ');
+      bar.textContent = '🎼 ' + name + ' (' + qCount + ' ربع-تون) · ' + labels;
+    }
+    sel.addEventListener('change', render);
+    var rSel = D.getElementById('root');
+    if (rSel) rSel.addEventListener('change', render);
+    host.appendChild(bar);
+    render();
+  }
+
+  function buildFxPanel() {
+    var host = D.getElementById('p-fx');
+    if (!host || D.getElementById('v486_fx_box')) return;
+
+    var box = el('details', {
+      id: 'v486_fx_box',
+      style: 'margin:10px 0;padding:10px;border:1px solid var(--line,#444);border-radius:14px;background:var(--card,rgba(255,255,255,.04))'
+    });
+    box.appendChild(el('summary', { style: 'cursor:pointer;font-weight:700' }, '⚡ donelab studio 1.0 · Performance FX · Sidechain · Ladder ZDF · Voice Character'));
+
+    // 1) Performance FX
+    var fxHead = el('div', { style: 'display:flex;justify-content:space-between;align-items:center;margin:10px 0 6px;font-size:12px;gap:8px;flex-wrap:wrap' });
+    var fxBadge = el('span', { style: 'opacity:.85' }, 'STRANGER FX — Bypass neutre (0%)');
+    var fxReset = el('button', { type: 'button', style: 'font-size:11px;padding:4px 8px' }, 'Reset FX');
+    fxReset.onclick = function () { AbuPerfFX.resetAll(); };
+    fxHead.appendChild(fxBadge); fxHead.appendChild(fxReset);
+    box.appendChild(fxHead);
+
+    var fxCtrls = {};
+    var fxGrid = el('div', { style: 'display:grid;grid-template-columns:repeat(auto-fill,minmax(125px,1fr));gap:8px' });
+    PERF_FX_KEYS.forEach(function (key) {
+      var cell = el('div', { style: 'padding:6px;border:1px solid var(--line,#333);border-radius:10px;display:flex;flex-direction:column;gap:4px' });
+      var btn = el('button', { type: 'button', style: 'font-size:11px;padding:6px;border-radius:8px;cursor:pointer' }, PERF_FX_LABELS[key]);
+      var rng = el('input', { type: 'range', min: '0', max: '1', step: '0.01', value: '0', style: 'width:100%' });
+      btn.onclick = function () { AbuPerfFX.trigger(key, !AbuPerfFX.getState().active[key]); };
+      rng.oninput = function () { AbuPerfFX.setAmount(key, parseFloat(rng.value)); };
+      cell.appendChild(btn); cell.appendChild(rng); fxGrid.appendChild(cell);
+      fxCtrls[key] = { btn: btn, rng: rng };
+    });
+    box.appendChild(fxGrid);
+    AbuPerfFX.setUiCallback(function (st) {
+      fxBadge.textContent = st.bypassed ? 'STRANGER FX — Bypass neutre (0%)' : 'STRANGER FX — ACTIF';
+      PERF_FX_KEYS.forEach(function (k) {
+        fxCtrls[k].btn.classList.toggle('on', !!st.active[k]);
+        fxCtrls[k].rng.value = String(st.amounts[k] || 0);
+      });
+    });
+
+    // FX timing sub-row
+    var fxSub = el('div', { style: 'margin-top:8px;display:flex;flex-wrap:wrap;gap:10px;align-items:center;font-size:11px;opacity:.9' });
+    var tsSel = el('select'); [[120, 'Tape 120ms'], [200, 'Tape 200ms'], [400, 'Tape 400ms']].forEach(function (it) { tsSel.appendChild(new Option(it[1], it[0])); }); tsSel.value = '200';
+    tsSel.onchange = function () { AbuPerfFX.update({ tapeStopMs: parseInt(tsSel.value, 10) }); };
+    var rsSel = el('select'); [[1, 'Riser 1 Bar'], [2, 'Riser 2 Bars']].forEach(function (it) { rsSel.appendChild(new Option(it[1], it[0])); });
+    rsSel.onchange = function () { AbuPerfFX.update({ riserBars: parseInt(rsSel.value, 10) }); };
+    var grRng = el('input', { type: 'range', min: '60', max: '600', step: '10', value: '220', style: 'width:80px' });
+    var grLbl = el('span', null, 'Gate 220ms');
+    grRng.oninput = function () { var v = parseInt(grRng.value, 10); grLbl.textContent = 'Gate ' + v + 'ms'; AbuPerfFX.update({ gatedDecayMs: v }); };
+    fxSub.appendChild(tsSel); fxSub.appendChild(rsSel); fxSub.appendChild(grLbl); fxSub.appendChild(grRng);
+    box.appendChild(fxSub);
+
+    // 2) Sidechain row
+    var scRow = el('div', { style: 'margin-top:12px;padding-top:10px;border-top:1px solid var(--line,#333);display:flex;flex-wrap:wrap;gap:8px;align-items:center;font-size:12px' });
+    var scBtn = el('button', { type: 'button' }, 'Sidechain OFF');
+    var scDot = el('span', { style: 'width:10px;height:10px;border-radius:50%;background:#444;display:inline-block;transition:background .08s' });
+    var scRatio = el('select'); ['1/4', '1/8', '1/2'].forEach(function (r) { scRatio.appendChild(new Option(r, r)); });
+    var scSrc = el('select');
+    [['both', 'MIDI 36 + Interne'], ['internal', 'Kick interne'], ['midi', 'MIDI ch.10 note 36'], ['clock', 'Horloge tempo']].forEach(function (it) { scSrc.appendChild(new Option(it[1], it[0])); });
+    var scDepth = el('input', { type: 'range', min: '0', max: '1', step: '0.01', value: '0.72', style: 'width:80px' });
+    var scAtk = el('input', { type: 'range', min: '1', max: '50', step: '1', value: '5', style: 'width:60px' });
+    var scRel = el('input', { type: 'range', min: '30', max: '600', step: '5', value: '150', style: 'width:70px' });
+    var scTrig = el('button', { type: 'button' }, 'Duck!');
+    scBtn.onclick = function () {
+      var n = !AbuSidechain.getState().enabled; AbuSidechain.update({ enabled: n });
+      scBtn.textContent = n ? 'Sidechain ON' : 'Sidechain OFF'; scBtn.classList.toggle('on', n);
+    };
+    scRatio.onchange = function () { AbuSidechain.update({ ratio: scRatio.value }); };
+    scSrc.onchange = function () { AbuSidechain.update({ source: scSrc.value }); };
+    scDepth.oninput = function () { AbuSidechain.update({ depth: parseFloat(scDepth.value) }); };
+    scAtk.oninput = function () { AbuSidechain.update({ attackMs: parseFloat(scAtk.value) }); };
+    scRel.oninput = function () { AbuSidechain.update({ releaseMs: parseFloat(scRel.value) }); };
+    scTrig.onclick = function () { AbuSidechain.trigger(); };
+    AbuSidechain.setPulseCallback(function () {
+      scDot.style.background = '#00e5ff';
+      setTimeout(function () { scDot.style.background = '#444'; }, 120);
+    });
+    scRow.appendChild(el('b', null, 'Sidechain')); scRow.appendChild(scDot); scRow.appendChild(scBtn);
+    scRow.appendChild(scRatio); scRow.appendChild(scSrc);
+    scRow.appendChild(el('span', null, 'Depth')); scRow.appendChild(scDepth);
+    scRow.appendChild(el('span', null, 'A')); scRow.appendChild(scAtk);
+    scRow.appendChild(el('span', null, 'R')); scRow.appendChild(scRel);
+    scRow.appendChild(scTrig);
+    box.appendChild(scRow);
+
+    // 3) Ladder Filter ZDF
+    var ldRow = el('div', { style: 'margin-top:12px;padding-top:10px;border-top:1px solid var(--line,#333);display:flex;flex-wrap:wrap;gap:8px;align-items:center;font-size:12px' });
+    var ldBtn = el('button', { type: 'button' }, 'Ladder ZDF OFF');
+    var ldSt = el('span', { style: 'font-size:10px;opacity:.75' }, '[idle]');
+    var ldCut = el('input', { type: 'range', min: '40', max: '16000', step: '10', value: '1800', style: 'width:90px' });
+    var ldRes = el('input', { type: 'range', min: '0', max: '127', step: '1', value: '24', style: 'width:90px' });
+    var ldResVal = el('span', null, '24/127');
+    var ldDrv = el('input', { type: 'range', min: '0', max: '1', step: '0.01', value: '0.2', style: 'width:65px' });
+    var ldComp = el('input', { type: 'range', min: '0', max: '1', step: '0.01', value: '0.42', style: 'width:65px' });
+    AbuLadderZDF.setStatusCallback(function (s) { ldSt.textContent = '[' + s + ']'; });
+    ldBtn.onclick = function () {
+      var n = !AbuLadderZDF.getState().enabled; AbuLadderZDF.update({ enabled: n });
+      ldBtn.textContent = n ? 'Ladder ZDF ON' : 'Ladder ZDF OFF'; ldBtn.classList.toggle('on', n);
+    };
+    ldCut.oninput = function () { AbuLadderZDF.update({ cutoff: parseFloat(ldCut.value) }); };
+    ldRes.oninput = function () {
+      var v = parseFloat(ldRes.value);
+      ldResVal.textContent = v + '/127' + (v >= 115 ? ' (AUTO-OSC)' : '');
+      AbuLadderZDF.update({ resonance: v });
+    };
+    ldDrv.oninput = function () { AbuLadderZDF.update({ drive: parseFloat(ldDrv.value) }); };
+    ldComp.oninput = function () { AbuLadderZDF.update({ bassComp: parseFloat(ldComp.value) }); };
+    ldRow.appendChild(el('b', null, 'Ladder ZDF 24dB')); ldRow.appendChild(ldBtn); ldRow.appendChild(ldSt);
+    ldRow.appendChild(el('span', null, 'Cut')); ldRow.appendChild(ldCut);
+    ldRow.appendChild(el('span', null, 'Res')); ldRow.appendChild(ldRes); ldRow.appendChild(ldResVal);
+    ldRow.appendChild(el('span', null, 'Drive')); ldRow.appendChild(ldDrv);
+    ldRow.appendChild(el('span', null, 'Comp')); ldRow.appendChild(ldComp);
+    box.appendChild(ldRow);
+
+    // 4) Voice Character + 8×8 Matrix Inspector
+    var vcRow = el('div', { style: 'margin-top:12px;padding-top:10px;border-top:1px solid var(--line,#333);display:flex;flex-wrap:wrap;gap:8px;align-items:center;font-size:12px' });
+    var vcRng = el('input', { type: 'range', min: '0', max: '1', step: '0.01', value: '0', style: 'width:130px' });
+    var vcVal = el('span', null, '0% (straight)');
+    var vcDet = el('details', { style: 'width:100%;font-size:10px' });
+    vcDet.appendChild(el('summary', { style: 'cursor:pointer;opacity:.8' }, 'Voir matrice 8 voix × 8 paramètres'));
+    var vcPre = el('pre', { style: 'margin:4px 0 0;overflow-x:auto;font-family:monospace;line-height:1.35' });
+    vcDet.appendChild(vcPre);
+    function renderVcTable() {
+      var lines = ['V | ' + VC_COLS.map(function (c) { return c.slice(0, 5).padStart(6); }).join(' ')];
+      for (var i = 0; i < 8; i++) {
+        var o = AbuVoiceChar.getVoiceOffsets(i);
+        lines.push((i + 1) + ' | ' + VC_COLS.map(function (c) { return (o[c] >= 0 ? '+' : '') + o[c].toFixed(2).padStart(5); }).join(' '));
+      }
+      vcPre.textContent = lines.join('\n');
+    }
+    vcRng.oninput = function () {
+      var v = parseFloat(vcRng.value);
+      AbuVoiceChar.update({ vintage: v });
+      vcVal.textContent = Math.round(v * 100) + '%' + (v < 0.01 ? ' (straight)' : '');
+      renderVcTable();
+    };
+    vcRow.appendChild(el('b', null, 'Voice Character · VINTAGE')); vcRow.appendChild(vcRng); vcRow.appendChild(vcVal); vcRow.appendChild(vcDet);
+    renderVcTable();
+    box.appendChild(vcRow);
+
+    host.appendChild(box);
+  }
+
+  function buildBeatPanel() {
+    var host = D.getElementById('p-beat');
+    if (!host || D.getElementById('v486_drum_box')) return;
+
+    var box = el('details', {
+      id: 'v486_drum_box',
+      style: 'margin:10px 0;padding:10px;border:1px solid var(--line,#444);border-radius:14px;background:var(--card,rgba(255,255,255,.04))'
+    });
+    box.appendChild(el('summary', { style: 'cursor:pointer;font-weight:700' }, '🥁 Six Machines + Séquenceur Parameter Locks (16/32 pas)'));
+
+    var selTrack = 'kick', selStep = 0;
+    var topRow = el('div', { style: 'display:flex;flex-wrap:wrap;gap:6px;margin:8px 0;align-items:center' });
+    var seqToggle = el('button', { type: 'button' }, 'P-Lock Seq OFF');
+    seqToggle.onclick = function () {
+      var n = !AbuPLockSeq.getState().enabled; AbuPLockSeq.update({ enabled: n });
+      seqToggle.textContent = n ? 'P-Lock Seq ON' : 'P-Lock Seq OFF'; seqToggle.classList.toggle('on', n);
+    };
+    var lenBtn = el('button', { type: 'button', style: 'font-size:11px' }, '16 pas');
+    var pageBtn = el('button', { type: 'button', style: 'font-size:11px' }, 'Page 1-16');
+    var copyBtn = el('button', { type: 'button', style: 'font-size:11px' }, 'Copier 1→2');
+    var clrTrkBtn = el('button', { type: 'button', style: 'font-size:11px' }, 'Vider piste');
+    var rndBtn = el('button', { type: 'button', style: 'font-size:11px' }, '🎲 Sweetspot');
+    topRow.appendChild(seqToggle); topRow.appendChild(lenBtn); topRow.appendChild(pageBtn); topRow.appendChild(copyBtn); topRow.appendChild(clrTrkBtn); topRow.appendChild(rndBtn);
+
+    var tabRow = el('div', { style: 'display:flex;flex-wrap:wrap;gap:5px;margin:6px 0' });
+    var mBtns = {};
+    var macroArea = el('div', { style: 'display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;margin:8px 0' });
+    var mixRow = el('div', { style: 'display:flex;flex-wrap:wrap;gap:8px;align-items:center;font-size:11px;margin:6px 0;padding:6px;border:1px solid var(--line,#333);border-radius:8px' });
+    var stepArea = el('div', { style: 'display:grid;grid-template-columns:repeat(16,minmax(22px,1fr));gap:3px;margin:8px 0' });
+    var lockArea = el('div', { style: 'display:flex;flex-wrap:wrap;gap:8px;align-items:center;font-size:11px;padding-top:6px;border-top:1px solid var(--line,#333)' });
+
+    function macroReadout(id, mp, idx) {
+      if (id === 'kick') return [mp.tuneZone + ' ' + Math.round(mp.tuneHz) + 'Hz', mp.bendZone, mp.decayZone + ' ' + Math.round(mp.decaySec * 1000) + 'ms', mp.skinZone][idx];
+      if (id === 'snare') return [Math.round(mp.tuneHz) + 'Hz', Math.round(mp.bodyAmt * 100) + '%', Math.round(mp.snapAmt * 100) + '%', Math.round(mp.decaySec * 1000) + 'ms'][idx];
+      if (id === 'toms') return [Math.round(mp.tuneHz) + 'Hz', 'x' + mp.sweepMult.toFixed(1), Math.round(mp.decaySec * 1000) + 'ms', Math.round(mp.punch * 100) + '%'][idx];
+      if (id === 'fmDrum') return [Math.round(mp.pitchHz) + 'Hz', mp.modLabel + ' (' + mp.modRatio + ')', Math.round(mp.modAmount) + 'Hz', Math.round(mp.decaySec * 1000) + 'ms'][idx];
+      if (id === 'hats') return [Math.round(mp.baseHz) + 'Hz', Math.round(mp.decaySec * 1000) + 'ms', Math.round(mp.metalAmt * 100) + '%', Math.round(mp.crispHz) + 'Hz'][idx];
+      return [Math.round(mp.tuneHz) + 'Hz', Math.round(mp.spreadSec * 1000) + 'ms', Math.round(mp.roomMix * 100) + '%', mp.morphZone][idx];
+    }
+
+    function renderMacros() {
+      macroArea.innerHTML = '';
+      var def = MACHINE_DEFS.find(function (d) { return d.id === selTrack; });
+      var vals = AbuSixMachines.getMacros(selTrack), mp = mapMacros(selTrack, vals);
+      ['k1', 'k2', 'k3', 'k4'].forEach(function (k, idx) {
+        var card = el('div', { style: 'padding:6px;border:1px solid var(--line,#333);border-radius:8px;font-size:11px' });
+        var lbl = el('div', null, 'K' + (idx + 1) + ' ' + def.macros[idx] + ' · ' + macroReadout(selTrack, mp, idx));
+        var rng = el('input', { type: 'range', min: '0', max: '1', step: '0.01', value: String(vals[k]), style: 'width:100%' });
+        rng.oninput = function () {
+          AbuSixMachines.setMacro(selTrack, k, parseFloat(rng.value));
+          var mp2 = mapMacros(selTrack, AbuSixMachines.getMacros(selTrack));
+          lbl.textContent = 'K' + (idx + 1) + ' ' + def.macros[idx] + ' · ' + macroReadout(selTrack, mp2, idx);
+        };
+        card.appendChild(lbl); card.appendChild(rng); macroArea.appendChild(card);
+      });
+    }
+
+    function renderMixer() {
+      mixRow.innerHTML = '';
+      var mx = AbuSixMachines.getMixer(selTrack);
+      mixRow.appendChild(el('b', null, selTrack.toUpperCase() + ' Mix'));
+      var lv = el('input', { type: 'range', min: '0', max: '1.5', step: '0.01', value: String(mx.level), style: 'width:75px' });
+      lv.oninput = function () { AbuSixMachines.setMixer(selTrack, { level: parseFloat(lv.value) }); };
+      var pn = el('input', { type: 'range', min: '-1', max: '1', step: '0.01', value: String(mx.pan), style: 'width:65px' });
+      pn.oninput = function () { AbuSixMachines.setMixer(selTrack, { pan: parseFloat(pn.value) }); };
+      var dr = el('input', { type: 'range', min: '0', max: '1', step: '0.01', value: String(mx.drive), style: 'width:65px' });
+      dr.oninput = function () { AbuSixMachines.setMixer(selTrack, { drive: parseFloat(dr.value) }); };
+      var mb = el('button', { type: 'button', style: 'font-size:10px' }, mx.mute ? 'Muted' : 'Mute');
+      mb.classList.toggle('on', mx.mute);
+      mb.onclick = function () { AbuSixMachines.setMixer(selTrack, { mute: !AbuSixMachines.getMixer(selTrack).mute }); renderMixer(); };
+      var sb = el('button', { type: 'button', style: 'font-size:10px' }, mx.solo ? 'SOLO' : 'Solo');
+      sb.classList.toggle('on', mx.solo);
+      sb.onclick = function () { AbuSixMachines.setMixer(selTrack, { solo: !AbuSixMachines.getMixer(selTrack).solo }); renderMixer(); };
+      mixRow.appendChild(el('span', null, 'Vol')); mixRow.appendChild(lv);
+      mixRow.appendChild(el('span', null, 'Pan')); mixRow.appendChild(pn);
+      mixRow.appendChild(el('span', null, 'Drive')); mixRow.appendChild(dr);
+      mixRow.appendChild(mb); mixRow.appendChild(sb);
+    }
+
+    function renderSteps(playIdx) {
+      stepArea.innerHTML = '';
+      var offset = AbuPLockSeq.getState().page * 16;
+      for (var i = 0; i < 16; i++) {
+        (function (stepIdx) {
+          var st = AbuPLockSeq.getStep(selTrack, stepIdx);
+          var hasLock = Object.keys(st.locks || {}).length > 0;
+          var btn = el('button', {
+            type: 'button',
+            style: 'padding:6px 2px;font-size:10px;border-radius:6px;border:1px solid ' +
+              (stepIdx === selStep ? '#ffae42' : 'var(--line,#444)') + ';background:' +
+              (st.active ? (hasLock ? '#d96b27' : '#2e8b57') : 'transparent') +
+              (playIdx === stepIdx ? ';outline:2px solid #fff' : '')
+          }, String(stepIdx + 1) + (hasLock ? '•' : (st.retrig > 1 ? '×' : '')));
+          btn.onclick = function () {
+            if (selStep === stepIdx) AbuPLockSeq.toggleStep(selTrack, stepIdx);
+            selStep = stepIdx;
+            renderSteps(playIdx); renderLockEditor();
+          };
+          stepArea.appendChild(btn);
+        })(offset + i);
+      }
+    }
+
+    function renderLockEditor() {
+      lockArea.innerHTML = '';
+      var st = AbuPLockSeq.getStep(selTrack, selStep), base = AbuSixMachines.getMacros(selTrack);
+      lockArea.appendChild(el('b', null, selTrack.toUpperCase() + ' · Pas ' + (selStep + 1)));
+      var accBtn = el('button', { type: 'button', style: 'font-size:10px' }, st.accent ? 'Accent ON' : 'Accent OFF');
+      accBtn.onclick = function () { AbuPLockSeq.setStep(selTrack, selStep, { accent: !st.accent }); renderLockEditor(); };
+      var condSel = el('select', { style: 'font-size:10px' });
+      AbuPLockSeq.conditions.forEach(function (c) { condSel.appendChild(new Option('Cond ' + c, c)); });
+      condSel.value = st.cond || '100%';
+      condSel.onchange = function () { AbuPLockSeq.setStep(selTrack, selStep, { cond: condSel.value }); };
+      var rtSel = el('select', { style: 'font-size:10px' });
+      [1, 2, 3, 4].forEach(function (r) { rtSel.appendChild(new Option('Retrig ' + r + '×', r)); });
+      rtSel.value = String(st.retrig || 1);
+      rtSel.onchange = function () { AbuPLockSeq.setStep(selTrack, selStep, { retrig: parseInt(rtSel.value, 10) }); renderSteps(AbuPLockSeq.getState().currentStep); };
+      lockArea.appendChild(accBtn); lockArea.appendChild(condSel); lockArea.appendChild(rtSel);
+      ['k1', 'k2', 'k3', 'k4'].forEach(function (k) {
+        var locked = typeof st.locks[k] === 'number';
+        var wrap = el('label', { style: 'display:flex;align-items:center;gap:3px' });
+        var rng = el('input', { type: 'range', min: '0', max: '1', step: '0.01', value: String(locked ? st.locks[k] : base[k]), style: 'width:54px' });
+        rng.oninput = function () { AbuPLockSeq.setLock(selTrack, selStep, k, parseFloat(rng.value)); renderSteps(AbuPLockSeq.getState().currentStep); };
+        wrap.appendChild(el('span', null, k.toUpperCase() + (locked ? '*' : '')));
+        wrap.appendChild(rng); lockArea.appendChild(wrap);
+      });
+      var clr = el('button', { type: 'button', style: 'font-size:10px' }, 'Reset Locks');
+      clr.onclick = function () { AbuPLockSeq.clearLocks(selTrack, selStep); renderSteps(AbuPLockSeq.getState().currentStep); renderLockEditor(); };
+      lockArea.appendChild(clr);
+    }
+
+    lenBtn.onclick = function () {
+      var next = AbuPLockSeq.getState().length === 16 ? 32 : 16;
+      AbuPLockSeq.update({ length: next, page: next === 16 ? 0 : AbuPLockSeq.getState().page });
+      lenBtn.textContent = next + ' pas';
+      pageBtn.textContent = AbuPLockSeq.getState().page === 0 ? 'Page 1-16' : 'Page 17-32';
+      renderSteps(AbuPLockSeq.getState().currentStep);
+    };
+    pageBtn.onclick = function () {
+      var p = AbuPLockSeq.getState().page === 0 ? 1 : 0;
+      AbuPLockSeq.update({ page: p });
+      pageBtn.textContent = p === 0 ? 'Page 1-16' : 'Page 17-32';
+      selStep = p * 16;
+      renderSteps(AbuPLockSeq.getState().currentStep); renderLockEditor();
+    };
+    copyBtn.onclick = function () { AbuPLockSeq.copyPage1To2(); renderSteps(AbuPLockSeq.getState().currentStep); };
+    clrTrkBtn.onclick = function () { AbuPLockSeq.clearTrack(selTrack); renderSteps(AbuPLockSeq.getState().currentStep); renderLockEditor(); };
+    rndBtn.onclick = function () { AbuSixMachines.randomizeSweetspot(selTrack); AbuSixMachines.trigger(selTrack, 0.9); renderMacros(); };
+
+    MACHINE_DEFS.forEach(function (d) {
+      var b = el('button', { type: 'button', style: 'font-size:11px' }, d.label);
+      b.onclick = function () {
+        selTrack = d.id;
+        Object.keys(mBtns).forEach(function (k) { mBtns[k].classList.toggle('on', k === d.id); });
+        AbuSixMachines.trigger(d.id, 0.9);
+        renderMacros(); renderMixer(); renderSteps(AbuPLockSeq.getState().currentStep); renderLockEditor();
+      };
+      mBtns[d.id] = b; tabRow.appendChild(b);
+    });
+    mBtns[selTrack].classList.add('on');
+
+    box.appendChild(topRow); box.appendChild(tabRow); box.appendChild(macroArea);
+    box.appendChild(mixRow); box.appendChild(stepArea); box.appendChild(lockArea);
+    host.appendChild(box);
+    renderMacros(); renderMixer(); renderSteps(-1); renderLockEditor();
+    AbuPLockSeq.setUiStepCallback(function (idx) { renderSteps(idx); });
+  }
+
+  W.AbuPerfFX = AbuPerfFX;
+  W.AbuSidechain = AbuSidechain;
+  W.AbuSixMachines = AbuSixMachines;
+  W.AbuLadderZDF = AbuLadderZDF;
+  W.AbuVoiceChar = AbuVoiceChar;
+  W.AbuPLockSeq = AbuPLockSeq;
+  W.AbuGrokModes = AbuGrokModes;
+
+  W.AbuDSPPro = {
+    version: 'v486-donelab-complete',
+    modules: {
+      perfFX: AbuPerfFX, sidechain: AbuSidechain, sixMachines: AbuSixMachines,
+      ladderZDF: AbuLadderZDF, voiceChar: AbuVoiceChar, pLockSeq: AbuPLockSeq, grokModes: AbuGrokModes
+    },
+    disposeAll: function () {
+      [AbuPerfFX, AbuSidechain, AbuSixMachines, AbuLadderZDF, AbuVoiceChar, AbuPLockSeq].forEach(function (m) {
+        try { m.dispose(); } catch (e) {}
+      });
+    }
+  };
+
+  function boot() {
+    try { installHooks(); } catch (e) {}
+    try { AbuGrokModes.injectNonDestructive(); } catch (e) {}
+    try { buildPlayScaleBadge(); } catch (e) {}
+    try { buildFxPanel(); } catch (e) {}
+    try { buildBeatPanel(); } catch (e) {}
+  }
+  if (D.readyState === 'loading') D.addEventListener('DOMContentLoaded', function () { setTimeout(boot, 1200); });
+  else setTimeout(boot, 1200);
+})(window, document);
+
 </script></body></html>

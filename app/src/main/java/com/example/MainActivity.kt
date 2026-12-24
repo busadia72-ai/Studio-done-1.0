@@ -72,6 +72,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ui.StudioTab
 import com.example.ui.StudioViewModel
 import com.example.ui.components.LocalOpenAbuProPreview
+import com.example.ui.components.LocalOpenDonelabPreview
 import com.example.ui.components.LocalOpenWorkletPreview
 import com.example.ui.components.LocalShowPicker
 import com.example.ui.components.PickerSheetData
@@ -157,6 +158,9 @@ fun AuraStudioRoot(viewModel: StudioViewModel) {
         },
         LocalOpenAbuProPreview provides {
             activeWebPreview = "https://aura.local/web/abu-sanj-v483-pro.html" to "أبو صنج v483 Pro · DSP Suite"
+        },
+        LocalOpenDonelabPreview provides {
+            activeWebPreview = "https://aura.local/web/labdone_1_0.html" to "donelab studio 1.0 · Kronos + 6 DSP"
         }
     ) {
         Box(
