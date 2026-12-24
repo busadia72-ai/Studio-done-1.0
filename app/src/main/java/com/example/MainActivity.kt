@@ -71,6 +71,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ui.StudioTab
 import com.example.ui.StudioViewModel
+import com.example.ui.components.LocalOpenAbuProPreview
 import com.example.ui.components.LocalOpenWorkletPreview
 import com.example.ui.components.LocalShowPicker
 import com.example.ui.components.PickerSheetData
@@ -129,7 +130,7 @@ fun AuraStudioRoot(viewModel: StudioViewModel) {
     val telemetry by viewModel.telemetry.collectAsStateWithLifecycle()
     val lifecycleOwner = LocalLifecycleOwner.current
     var activePicker by remember { mutableStateOf<PickerSheetData?>(null) }
-    var showWorkletPreview by remember { mutableStateOf(false) }
+    var activeWebPreview by remember { mutableStateOf<Pair<String, String>?>(null) }
 
     DisposableEffect(lifecycleOwner, viewModel) {
         val observer = LifecycleEventObserver { _, event ->
@@ -145,13 +146,18 @@ fun AuraStudioRoot(viewModel: StudioViewModel) {
 
     if (activePicker != null) {
         BackHandler { activePicker = null }
-    } else if (!showWorkletPreview && state.currentTab != StudioTab.PLAY) {
+    } else if (activeWebPreview == null && state.currentTab != StudioTab.PLAY) {
         BackHandler { viewModel.selectTab(StudioTab.PLAY) }
     }
 
     CompositionLocalProvider(
         LocalShowPicker provides { req -> activePicker = req },
-        LocalOpenWorkletPreview provides { showWorkletPreview = true }
+        LocalOpenWorkletPreview provides {
+            activeWebPreview = "https://aura.local/web/aura_multi_worklet.html" to "AURA-MULTI v4.0 · WebAudio AudioWorklet"
+        },
+        LocalOpenAbuProPreview provides {
+            activeWebPreview = "https://aura.local/web/abu-sanj-v483-pro.html" to "أبو صنج v483 Pro · DSP Suite"
+        }
     ) {
         Box(
             modifier = Modifier
@@ -347,8 +353,12 @@ fun AuraStudioRoot(viewModel: StudioViewModel) {
             }
 
             // In-root Full-screen Worklet WebView Overlay
-            if (showWorkletPreview) {
-                WorkletWebViewPanel(onDismiss = { showWorkletPreview = false })
+            activeWebPreview?.let { (assetUrl, title) ->
+                WorkletWebViewPanel(
+                    assetUrl = assetUrl,
+                    title = title,
+                    onDismiss = { activeWebPreview = null }
+                )
             }
         }
     }

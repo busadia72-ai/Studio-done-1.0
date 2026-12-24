@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "id": "problem6",
+  "name": "PROBLEM 6",
+  "author": "swtdr34mz",
+  "license": "MPL-2.0",
+  "tagline": "A 7-voice analogue-style poly in the spirit of the classic American 6-voice polys",
+  "description": "A 7-voice polysynth in the spirit of the classic American analogue polys: two oscillators with continuously variable shape and hard sync, a sub-octave, a high-pass into a self-oscillating 4-pole low-pass, analogue-style envelopes, the classic POLY MOD (filter envelope and oscillator 2 to oscillator 1's pitch, shape and width and both filters), VINTAGE voice character on SELECT, VOICE SPREAD on ALGORITHM, distortion, a BBD chorus, room/hall/plate/spring reverbs and SPACE, an ambient reverb after the Mercury7. A 16-bar polyphonic step sequencer, an arpeggiator, MIDI clock in. Unofficial.",
+  "tags": ["synth"],
+  "install": "https://github.com/swtdr34mz-afk/PROBLEM-6/releases",
+  "source": "https://github.com/swtdr34mz-afk/PROBLEM-6",
+  "screenshot": "site/img/screen-main.png",
+  "hardware": {
+    "models": ["FM-1"],
+    "flash": ["856014", "B36014"],
+    "features": ["usb-audio-in", "usb-audio-out", "second-core", "velocity", "pressure", "screen-reader", "backup"]
+  },
+  "credits": "Built on fm1-base (Charles Vestal) and felucca-bsp (Leo Kuroshita, Hügelton Instruments)."
+}

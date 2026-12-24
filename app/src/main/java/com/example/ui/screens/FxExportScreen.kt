@@ -77,6 +77,7 @@ import com.example.data.FileSearchFilter
 import com.example.ui.StudioUiState
 import com.example.ui.StudioViewModel
 import com.example.ui.components.LabeledSlider
+import com.example.ui.components.LocalOpenAbuProPreview
 import com.example.ui.components.LocalOpenWorkletPreview
 import com.example.ui.components.StudioSectionCard
 import com.example.ui.theme.DubViolet
@@ -99,6 +100,7 @@ fun FxExportScreen(
     modifier: Modifier = Modifier
 ) {
     val openWorkletPreview = LocalOpenWorkletPreview.current
+    val openAbuProPreview = LocalOpenAbuProPreview.current
     val context = LocalContext.current
 
     val wavExportLauncher = rememberLauncherForActivityResult(
@@ -550,6 +552,15 @@ fun FxExportScreen(
                     ) {
                         Text("معاينة نسخة WebAudio")
                     }
+                    Button(
+                        onClick = { openAbuProPreview() },
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("open_abu_pro_preview_button"),
+                        colors = ButtonDefaults.buttonColors(containerColor = WarmAmber, contentColor = StudioObsidianBg)
+                    ) {
+                        Text("معاينة أبو صنج v483 Pro")
+                    }
                     OutlinedButton(
                         onClick = { viewModel.saveWorkletHtmlToDownloads { htmlExportLauncher.launch("aura_multi_worklet_v4.html") } },
                         modifier = Modifier
@@ -879,6 +890,8 @@ fun FxExportScreen(
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun WorkletWebViewPanel(
+    assetUrl: String = "https://aura.local/web/aura_multi_worklet.html",
+    title: String = "AURA-MULTI v4.0 · WebAudio AudioWorklet",
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -925,7 +938,7 @@ fun WorkletWebViewPanel(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "AURA-MULTI v4.0 · WebAudio AudioWorklet",
+                text = title,
                 style = MaterialTheme.typography.titleSmall,
                 color = ElectricCyan
             )
@@ -1072,7 +1085,7 @@ fun WorkletWebViewPanel(
                                     }
                                 }
                             }
-                            loadUrl("https://aura.local/web/aura_multi_worklet.html")
+                            loadUrl(assetUrl)
                             webViewRef = this
                         }
                     } catch (t: Throwable) {
